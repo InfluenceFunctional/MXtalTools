@@ -704,3 +704,47 @@ def test_seeds_of_a_condition_at_its_quota_are_skipped(mol, tmp_path, monkeypatc
     with open(tmp_path / 'streamtest_stream_effort.json') as fh:
         eff = json.load(fh)
     assert eff['seeds_skipped'] > 0 and len(out) + eff['seeds_skipped'] == 2 * n
+
+
+def test_exp6_options_reach_every_evaluation(mol, tmp_path, monkeypatch):
+    """An exp6 last stage with exp6_kwargs (a fitted parameter file, no charges): every analyze call that scores
+    'exp6' -- the stage steps, the polish and the reported rows -- receives those options, and each minimum's energy
+    is the file's energy at its parameters. Stages carrying different exp6_kwargs are refused."""
+    import json
+    from mxtaltools.analysis import exp6_ff as ff
+    from mxtaltools.crystal_search import minima as mn
+    from mxtaltools.dataset_utils.data_class_methods.crystal_analysis import MolCrystalAnalysis
+    spec = dict(format=ff.PARAMETER_FILE_FORMAT, typing='fit', h_shift=0.0,
+                types={k: list(v) for k, v in ff.PARAMETER_SETS['fit']['types'].items()})
+    spec['types']['C'][3] *= 1.3
+    path = str(tmp_path / 'fitted.json')
+    with open(path, 'w') as fh:
+        json.dump(spec, fh)
+    kw = {'params': path, 'charges': None}
+    n = 3
+    monkeypatch.setattr(rs, 'init_samples_to_optim', lambda config, target=None, num_samples=None: _placeholders(mol, n))
+    seen = []
+    real = MolCrystalAnalysis.analyze
+
+    def spy(self, *a, **k):
+        if 'exp6' in (k.get('computes') or (a[0] if a else [])):
+            seen.append((k.get('exp6_params'), k.get('exp6_charges', 'absent')))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(MolCrystalAnalysis, 'analyze', spy)
+    cfg = _run_cfg(tmp_path, n)
+    cfg.minima = dict2namespace({'kT': 2.494, 'max_iter': 10, 'tol': 1e-3})
+    cfg.opt = [cfg.opt[0], dict(STAGE, optim_target='exp6', max_num_steps=6, exp6_kwargs=kw)]
+    out = rs.crystal_search(cfg)
+    assert sorted(int(r.start_index) for r in out) == list(range(n))
+    assert seen and all(s == (path, None) for s in seen), set(seen)
+    rows = [r for r in out if 'minimum_f' in r.keys() and torch.isfinite(r.minimum_f).all()]
+    assert rows
+    e = mn.StageEnergy(rows, 'exp6', 2.494, exp6_kwargs=kw).f(
+        torch.stack([r.full_cell_parameters().reshape(-1) for r in rows]).float(), list(range(len(rows))))
+    assert torch.allclose(e, torch.cat([r.minimum_f.reshape(-1) for r in rows]).double(), atol=1e-3)
+
+    bad = _run_cfg(tmp_path, n)
+    bad.opt = [dict(bad.opt[0], optim_target="exp6", exp6_kwargs=kw), dict(STAGE, optim_target="exp6")]
+    with pytest.raises(ValueError):
+        rs.crystal_search(bad)

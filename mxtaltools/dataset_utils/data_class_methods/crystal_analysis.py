@@ -816,7 +816,8 @@ class MolCrystalAnalysis:
         Parameters
         ----------
         exp6_params : str, optional
-            ``'fit'`` or ``'w99'`` (``exp6_ff.PARAMETER_SETS``); default ``EXP6_DEFAULT_PARAMS``.
+            ``'fit'``, ``'w99'``, a registered name or a JSON parameter file (``exp6_ff.parameter_set``);
+            default ``EXP6_DEFAULT_PARAMS``.
         exp6_charges : str, tensor or None, optional
             As ``exp6_ff.crystal_exp6_energy``'s ``charges``: ``'mmff'``, ``'gasteiger'``, ``'x'``, a tensor, or
             None for no Coulomb term; default ``EXP6_DEFAULT_CHARGES``.

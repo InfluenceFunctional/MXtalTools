@@ -36,6 +36,11 @@ below the inner inflection point r_s of each pair's repulsive branch (0.93-1.27 
 contact), the pair energy is continued linearly with the slope it has at r_s -- the steepest slope of the branch --
 so it is C1, monotone and finite at r = 0. Pairs with C_ij = 0 are plain exponentials and need no repair.
 
+Fitted sets. ``register_parameter_set`` adds a named set, and a path to a JSON file of format ``exp6_params/1``
+names one directly (``parameter_set``), so a search config can carry a fitted set by path. Such a set keeps the
+typing rules of 'w99' or 'fit' (its ``typing``), with its own per-type (A, B, C), ``h_shift``, and a
+``charge_scale`` multiplying every partial charge.
+
 Typing runs once per molecule, on the asymmetric unit, from a covalent bond graph perceived from distances (no RDKit
 at run time). The type and the H partner offset ride into the periodic cluster as extra columns of ``x``, which
 ``_instantiate_cluster`` already replicates from each asymmetric-unit atom to all of its images, exactly as it does
@@ -96,6 +101,66 @@ PARAMETER_SETS = {
     },
 }
 
+PARAMETER_FILE_FORMAT = 'exp6_params/1'
+_REGISTERED = {}  # name -> validated set: register_parameter_set, and JSON files by path
+
+
+def _validated(spec: dict, name: str) -> dict:
+    """A parameter set in the form of PARAMETER_SETS, plus 'typing' and 'charge_scale', checked against its typing."""
+    typing = spec.get('typing')
+    if typing not in ('w99', 'fit'):
+        raise ValueError(f"exp6_ff: parameter set {name!r} needs 'typing' 'w99' or 'fit', got {typing!r}")
+    base = PARAMETER_SETS[typing]['types']
+    types = spec.get('types') or {}
+    if list(types) != list(base):
+        raise ValueError(f'exp6_ff: parameter set {name!r} must list the {typing!r} types {list(base)} in that order, '
+                         f'got {list(types)}')
+    out = {}
+    for k, v in types.items():
+        el, A, B, C = int(v[0]), float(v[1]), float(v[2]), float(v[3])
+        if el != base[k][0] or not (A > 0 and B > 0 and C >= 0):
+            raise ValueError(f'exp6_ff: parameter set {name!r} type {k}: element {el} (expected {base[k][0]}), '
+                             f'A {A} > 0, B {B} > 0 and C {C} >= 0 required')
+        out[k] = (el, A, B, C)
+    scale = float(spec.get('charge_scale', 1.0))
+    if not scale >= 0:
+        raise ValueError(f'exp6_ff: parameter set {name!r}: charge_scale must be >= 0, got {scale}')
+    return dict(types=out, h_shift=float(spec.get('h_shift', PARAMETER_SETS[typing]['h_shift'])), typing=typing,
+                charge_scale=scale)
+
+
+def register_parameter_set(name: str, spec: dict):
+    """Make ``name`` usable wherever a parameter set is named (``params``, ``analyze``'s ``exp6_params``).
+
+    ``spec``: ``typing`` ('w99' or 'fit': the typing rules, and so the type names, which ``types`` must list in that
+    set's order), ``types`` {name: (element, A, B, C)}, optional ``h_shift`` (default the typing set's) and
+    ``charge_scale`` (default 1; multiplies every partial charge, so the Coulomb term by its square). A built-in name
+    cannot be replaced; registering a name again replaces it and clears the table cache."""
+    if name in PARAMETER_SETS:
+        raise ValueError(f'exp6_ff: {name!r} is a built-in parameter set')
+    _REGISTERED[name] = _validated(spec, name)
+    _pair_tables.cache_clear()
+
+
+def parameter_set(params: str) -> dict:
+    """The set ``params`` names: a key of PARAMETER_SETS, a registered name, or the path of a JSON file of format
+    ``PARAMETER_FILE_FORMAT`` (``register_parameter_set``'s fields plus ``format``; any other field is ignored), read
+    once per process and cached by path."""
+    if params in PARAMETER_SETS:
+        return PARAMETER_SETS[params]
+    if params in _REGISTERED:
+        return _REGISTERED[params]
+    if isinstance(params, str) and params.endswith('.json'):
+        import json
+        with open(params) as fh:
+            spec = json.load(fh)
+        if spec.get('format') != PARAMETER_FILE_FORMAT:
+            raise ValueError(f'exp6_ff: {params} has format {spec.get("format")!r}, expected {PARAMETER_FILE_FORMAT!r}')
+        _REGISTERED[params] = _validated(spec, params)
+        return _REGISTERED[params]
+    raise ValueError(f"exp6_ff: unknown parameter set {params!r}; one of {list(PARAMETER_SETS)}, a registered name "
+                     f"or a .json parameter file")
+
 
 def perceive_bonds(z: torch.Tensor, pos: torch.Tensor, mol: torch.Tensor, tol: float = BOND_TOL):
     """Covalent bonds within each molecule, from distances: d < r_cov(i) + r_cov(j) + tol.
@@ -132,7 +197,7 @@ def type_atoms(z: torch.Tensor, pos: torch.Tensor, mol: torch.Tensor, params: st
     Parameters
     ----------
     z, pos, mol : as ``perceive_bonds``; one molecule per distinct ``mol`` value, with its own geometry.
-    params : ``'w99'`` or ``'fit'``.
+    params : a parameter set name (``parameter_set``): ``'w99'``, ``'fit'``, a registered name or a JSON file.
 
     Returns
     -------
@@ -144,7 +209,9 @@ def type_atoms(z: torch.Tensor, pos: torch.Tensor, mol: torch.Tensor, params: st
     ValueError
         For an element the set does not cover, or an H with no bonded atom.
     """
-    names = list(PARAMETER_SETS[params]['types'])
+    ps = parameter_set(params)
+    typing = ps.get('typing', params)
+    names = list(ps['types'])
     idx = {n: i for i, n in enumerate(names)}
     z = z.long()
     n = len(z)
@@ -176,7 +243,7 @@ def type_atoms(z: torch.Tensor, pos: torch.Tensor, mol: torch.Tensor, params: st
     pz = z[partner]
 
     types = torch.full((n,), -1, dtype=torch.long, device=dev)
-    if params == 'w99':
+    if typing == 'w99':
         types[(z == 6) & (deg <= 2)] = idx['C2']
         types[(z == 6) & (deg == 3)] = idx['C3']
         types[(z == 6) & (deg >= 4)] = idx['C4']
@@ -190,7 +257,7 @@ def type_atoms(z: torch.Tensor, pos: torch.Tensor, mol: torch.Tensor, params: st
         types[(z == 7) & (deg >= 2) & (n_h >= 2)] = idx['N4']
         types[(z == 8) & (deg <= 1)] = idx['O1']
         types[(z == 8) & (deg >= 2)] = idx['O2']
-    elif params == 'fit':
+    elif typing == 'fit':
         types[z == 6] = idx['C']
         types[is_h & ((pz == 6) | (pz == 16))] = idx['HC']
         types[is_h & (pz == 7)] = idx['HN']
@@ -261,7 +328,7 @@ def pair_tables(params: str = 'w99', device='cpu', dtype=torch.float32):
 @lru_cache(maxsize=None)
 def _pair_tables(params, device, dtype):
     import math
-    ps = PARAMETER_SETS[params]
+    ps = parameter_set(params)
     names = list(ps['types'])
     T = len(names)
     A = torch.zeros(T, T, dtype=torch.float64)
@@ -510,7 +577,7 @@ def with_ff_columns(crystal_batch, params: str, charges: Union[str, torch.Tensor
         q = torch.zeros(n, device=crystal_batch.pos.device)
     else:
         q = charges
-    q = q.to(crystal_batch.pos.device).float().reshape(-1)
+    q = q.to(crystal_batch.pos.device).float().reshape(-1) * parameter_set(params).get('charge_scale', 1.0)
     if len(q) != n:
         raise ValueError(f'exp6_ff: {len(q)} charges for {n} atoms')
     offset = partner - torch.arange(n, device=partner.device)
@@ -643,7 +710,7 @@ def crystal_exp6_energy(crystal_batch,
     Parameters
     ----------
     crystal_batch : MolCrystalData batch; not modified.
-    params : ``'w99'`` (default) or ``'fit'``.
+    params : ``'w99'`` (default), ``'fit'``, a registered name or a JSON parameter file (``parameter_set``).
     charges : required. ``'mmff'`` or ``'gasteiger'`` (RDKit, from each molecule's geometry), ``'x'`` (the batch's
         stored charges; see ``with_ff_columns``), None (no Coulomb term), or a [n_atoms] tensor.
     form : ``'elj'`` (default; each pair's sigma and eps matched to its exp-6 minimum, in the production eLJ shape)

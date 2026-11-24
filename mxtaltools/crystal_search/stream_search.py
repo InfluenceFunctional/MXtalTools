@@ -183,7 +183,7 @@ ENDPOINT_POLISH_CHUNK = 25  # polish_chunk's default without a polish: a group i
 STAGE_KEYS = {'optim_target', 'enforce_reduced', 'compression_factor', 'cutoff', 'init_lr', 'convergence_eps',
               'optimizer_func', 'anneal_lr', 'grad_norm_clip', 'show_tqdm', 'max_num_steps', 'target_packing_coeff',
               'centroid_boundary', 'early_stop', 'early_stop_kT', 'supercell_size', 'convergence',
-              'fmax', 'energy_noise'}
+              'fmax', 'energy_noise', 'exp6_kwargs'}
 ETAS, STEP_SIZES = (0.5, 1.2), (1e-6, 50.0)  # torch.optim.Rprop defaults (init_opt uses them)
 EMA_ALPHA, CONV_WINDOW = 0.1, 50  # check_convergence's smoothing and window
 REGROW_STEPS = 200  # clean steps before a halved evaluation chunk is doubled again
@@ -523,7 +523,8 @@ def _bare_template(row):
 
 def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, key: str, band_kT: float,
                net_A: float, energy: dict, search: dict, identity: dict, device='cpu', predictor=None,
-               cutoff: float = 10, supercell_size: int = 10, energy_chunk: int = 256, bands=None):
+               cutoff: float = 10, supercell_size: int = 10, energy_chunk: int = 256, bands=None,
+               exp6_kwargs=None):
     """A band set at ``path`` (``basin_set.write_basin_set``, kind 'band') from a run's merged trajectories
     (``_merge_trajectories``' dict): the Z' = 1 states within ``band_kT`` of their condition's lowest library minimum
     (``library.f``, E/kT under the envelope), first thinned along each recorded segment (a start's stage: a state kept
@@ -615,7 +616,8 @@ def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, ke
         r.aunit_handedness = h_id[i].reshape(r.aunit_handedness.shape).to(r.aunit_handedness.dtype)
         kept_rows.append(r)
     reps = [dict(x=x_id[int(i)], hand=h_id[int(i)]) for i in net]
-    out = mn._reported(kept_rows, reps, key, cutoff, supercell_size, 1.0, predictor, None, device, energy_chunk)
+    out = mn._reported(kept_rows, reps, key, cutoff, supercell_size, 1.0, predictor, exp6_kwargs, device,
+                       energy_chunk)
     del kept_rows
     for j, (r, i) in enumerate(zip(out, net.tolist())):
         r.minimum_id = torch.tensor([j])
@@ -924,6 +926,16 @@ def stream_search(config, samples_to_optim, device, out_path, progress, num_samp
             from mxtaltools.crystal_search.utils import parse_opt_config
             predictors[t_] = parse_opt_config(dict(st), config, device, None)['predictor']
     is_bfgs = [str(st.get('optimizer_func', '')).lower() == 'bfgs' for st in stages]
+    # options of the 'exp6' target (MolCrystalAnalysis.compute_exp6_energy, keys without the exp6_ prefix): one set
+    # for the whole run, as the stages, the polish and the reported rows must score the same energy
+    as_dict = lambda v: dict(v) if isinstance(v, dict) else (dict(vars(v)) if v is not None else {})  # noqa: E731
+    exp6_sets = {repr(sorted(as_dict(st.get('exp6_kwargs')).items())) for st in stages
+                 if str(st['optim_target']).lower() == 'exp6' or st.get('exp6_kwargs')}
+    if len(exp6_sets) > 1:
+        raise ValueError(f"cfg:opt: every exp6 stage (and any stage giving exp6_kwargs) must carry the same "
+                         f"exp6_kwargs, got {sorted(exp6_sets)}")
+    exp6_kw = next((as_dict(st.get('exp6_kwargs')) for st in stages if st.get('exp6_kwargs')), None)
+    exp6_an = {f'exp6_{k}': v for k, v in (exp6_kw or {}).items()}  # as analyze takes them
     envelope = {} if mcfg is None or mcfg['lj_envelope'] is None else {'lj_envelope': float(mcfg['lj_envelope'])}
     stage_lr = lambda k: 0.0 if is_bfgs[k] else float(stages[k]['init_lr'])  # noqa: E731  (bfgs has no lr)
     captures = [k == n_st - 1 for k in range(n_st)]  # the last stage only (module docstring)
@@ -1171,7 +1183,7 @@ def stream_search(config, samples_to_optim, device, out_path, progress, num_samp
                 bc.analyze(computes=list({'lj', 'elj', key}), cutoff=cutoff, rdf_cutoff=cutoff,
                            supercell_size=supercell, return_cluster=False, repulsion=1.0, surface_padding=0,
                            assign_outputs=True, elementwise=False, atomwise=True, bins=100,
-                           predictor=predictors.get(key))
+                           predictor=predictors.get(key), **exp6_an)
             out_.extend(bc.cpu().detach().batch_to_list())
         return out_
 
@@ -1264,7 +1276,7 @@ def stream_search(config, samples_to_optim, device, out_path, progress, num_samp
                                                              predictor=predictors.get(key), supercell_size=supercell,
                                                              lj_envelope=mcfg['lj_envelope'],
                                                              merge_d2=float(mcfg['merge_A']) ** 2, device=device,
-                                                             energy_chunk=energy_chunk[0],
+                                                             energy_chunk=energy_chunk[0], exp6_kwargs=exp6_kw,
                                                              max_iter=int(mcfg['max_iter']), tol=float(mcfg['tol']))
                         break
                     done_rows, eff = mn.finish_minima(rows, library, key, float(mcfg['kT']), cutoff=cutoff,
@@ -1273,7 +1285,7 @@ def stream_search(config, samples_to_optim, device, out_path, progress, num_samp
                                                       max_iter=int(mcfg['max_iter']), tol=float(mcfg['tol']),
                                                       polish=mcfg['polish'],
                                                       merge_d2=float(mcfg['merge_d2']), device=device,
-                                                      energy_chunk=energy_chunk[0],
+                                                      energy_chunk=energy_chunk[0], exp6_kwargs=exp6_kw,
                                                       capture_d2=float(mcfg['capture_d2']),
                                                       defer_after=None if seeds and scfg['stop_p'] is not None
                                                       else polish_defer)  # the seeds' stop rule counts whole groups
@@ -1421,7 +1433,7 @@ def stream_search(config, samples_to_optim, device, out_path, progress, num_samp
         outputs, cluster = cb.analyze(computes=computes, cutoff=cut[0], rdf_cutoff=cut[0], supercell_size=cut[1],
                                       return_cluster=True, repulsion=1, surface_padding=0, std_orientation=True,
                                       margin=0, assign_outputs=True, elementwise=True, atomwise=False, bins=100,
-                                      predictor=predictors.get(target),
+                                      predictor=predictors.get(target), **exp6_an,
                                       **(envelope if target in ('lj', 'qlj', 'elj') else {}))
         loss = outputs[out_key].reshape(-1)
         cf = torch.tensor([float(stages[int(slots.stage[i])].get('compression_factor') or 0) for i in idx],
@@ -1636,7 +1648,7 @@ def stream_search(config, samples_to_optim, device, out_path, progress, num_samp
                 traj, tmpl_of, str(out_path)[:-3] + '_band', library=library, kT=float(mcfg['kT']), key=key,
                 band_kT=tcfg['band_kT'], net_A=tcfg['net_A'], energy=energy, search=search, identity=identity,
                 device=device, predictor=predictors.get(key), cutoff=cutoff, supercell_size=supercell,
-                energy_chunk=energy_chunk[0])
+                energy_chunk=energy_chunk[0], exp6_kwargs=exp6_kw)
             print(f"{config.run_name}: band set {effort['band_set']}")
         per = {}
         for r in opt_outs:
