@@ -193,7 +193,9 @@ class ImportInfo:
     NaN where not computed, +inf where the unit cell holds one molecule, i.e. P1 at Z' = 1);
     ``metric_dev`` float64 (largest ``|(W^T G W - G)_ij| / sqrt(G_ii G_jj)`` over the rotations W
     of ``SYM_OPS[sg]``, the cell's departure from the group's metric constraints in the standard
-    setting, dimensionless (about rad off the diagonal); NaN where not computed).
+    setting, dimensionless (about rad off the diagonal); NaN where not computed); ``frame_turned`` bool (``frame_turns``: the row passed the pose
+    check with its aligned molecule turned 180 degrees about a principal axis, whether or not a later check refused
+    it).
 
     Imported-row fields ([N], in input order): ``row`` long (input row); ``mols``
     (list of MoleculeRef: unit 0's aligned molecule, or its mirror image where
@@ -235,6 +237,7 @@ class ImportInfo:
     mirrored: torch.Tensor
     enantiomorph: torch.Tensor
     sg_source: torch.Tensor
+    frame_turned: torch.Tensor
 
     @property
     def n_rows(self) -> int:
@@ -462,7 +465,11 @@ class _Units:
         self.pos = center_batch(self.pos, self.batch, self.num_graphs, self.num_atoms, center_on_heavy_atoms, self.z)
 
 
-def _batched(fs: list, pose_tol: float, transforms: Optional[list] = None):
+#: the proper 180 degree turns about the principal axes, as sign flips of the aligned frame (``frame_turns``)
+FRAME_TURNS = ((-1.0, -1.0, 1.0), (-1.0, 1.0, -1.0), (1.0, -1.0, -1.0))
+
+
+def _batched(fs: list, pose_tol: float, transforms: Optional[list] = None, frame_turns: bool = False):
     """Literal descriptions of rows that passed the per-row checks (field dicts), with the batched checks.
 
     Unit k of a row is the k-th of ``z'`` equal contiguous atom blocks of ``pos`` (as ``split_to_zp1_batch``
@@ -473,7 +480,12 @@ def _batched(fs: list, pose_tol: float, transforms: Optional[list] = None):
 
     Returns (t [b, Z, 3], R [b, Z, 3, 3], h [b, Z], cell [b, 6], sg [b], z' [b], X list of [n, 3] float64
     (unit 0, aligned), z list, pose_dev [b], min_sep [b], units_differ [b] bool), the poses and cells in the
-    standard setting.
+    standard setting. ``frame_turns``: a unit that fails the pose check in the frame its atoms align to is tried in that
+    frame turned by each of ``FRAME_TURNS`` (``X -> diag(s) X``), and the first turn that rebuilds the stored atoms
+    within ``pose_tol`` replaces ``X`` (the stored orientation is kept). The aligned frame of a molecule with a zero
+    third moment along an axis (a symmetric molecule: acridine, C2v, along its long axis) is that axis's sign as
+    rounding decides it, so aligning the posed atoms can land 180 degrees from the frame the row was built in; the turn
+    recovers that frame. The last entry of the return is then [b] bool, the rows with a turned unit.
     """
     from mxtaltools.crystal_building.utils import align_mol_batch_to_standard_axes
     zps = [int(_scalar(f['z_prime'])) for f in fs]
@@ -513,12 +525,28 @@ def _batched(fs: list, pose_tol: float, transforms: Optional[list] = None):
     flip = torch.ones(U, 3, dtype=F64)
     flip[:, 0] = h_u.double()
     P_u = R_u * flip[:, None, :]
-    lit = torch.einsum('nij,nj->ni', P_u[ub], X) + torch.einsum('nij,nj->ni', T_u[ub], t_u[ub])
-    fd = torch.linalg.solve(T_u[ub], (lit - stored)[..., None])[..., 0]     # fractional differences
     nu = torch.bincount(ub, minlength=U).clamp(min=1).double()
-    shift = torch.round(torch.zeros(U, 3, dtype=F64).index_add_(0, ub, fd) / nu[:, None])
-    dev_atom = torch.einsum('nij,nj->ni', T_u[ub], fd - shift[ub]).norm(dim=1)
-    dev_u = torch.zeros(U, dtype=F64).scatter_reduce_(0, ub, dev_atom, 'amax', include_self=True)
+
+    def unit_dev(X_):
+        lit = torch.einsum('nij,nj->ni', P_u[ub], X_) + torch.einsum('nij,nj->ni', T_u[ub], t_u[ub])
+        fd = torch.linalg.solve(T_u[ub], (lit - stored)[..., None])[..., 0]     # fractional differences
+        shift = torch.round(torch.zeros(U, 3, dtype=F64).index_add_(0, ub, fd) / nu[:, None])
+        dev_atom = torch.einsum('nij,nj->ni', T_u[ub], fd - shift[ub]).norm(dim=1)
+        return torch.zeros(U, dtype=F64).scatter_reduce_(0, ub, dev_atom, 'amax', include_self=True)
+
+    dev_u = unit_dev(X)
+    turned_u = torch.zeros(U, dtype=torch.bool)
+    if frame_turns:
+        for s_ in FRAME_TURNS:
+            open_u = ~(dev_u <= pose_tol)
+            if not bool(open_u.any()):
+                break
+            Xt = torch.where(open_u[ub][:, None], X * torch.tensor(s_, dtype=F64), X)
+            dev_t = unit_dev(Xt)
+            fixed = open_u & (dev_t <= pose_tol)
+            X = torch.where(fixed[ub][:, None], Xt, X)
+            dev_u = torch.where(fixed, dev_t, dev_u)
+            turned_u |= fixed
 
     unit_slot = torch.arange(U) - (torch.cumsum(zp_t, 0) - zp_t)[unit_row]
     t = torch.zeros(b, Zm, 3, dtype=F64)
@@ -556,7 +584,8 @@ def _batched(fs: list, pose_tol: float, transforms: Optional[list] = None):
                 differ[i] = True
         Xs.append(X0)
         zs.append(z0)
-    return t, R, h, cell, sg, zp_t, Xs, zs, pose_dev, min_sep, differ, metric_dev
+    turned = torch.zeros(b, dtype=torch.long).index_add_(0, unit_row, turned_u.long()) > 0
+    return t, R, h, cell, sg, zp_t, Xs, zs, pose_dev, min_sep, differ, metric_dev, turned
 
 
 def metric_deviation(sg: torch.Tensor, cell: torch.Tensor) -> torch.Tensor:
@@ -598,7 +627,7 @@ def _off_sheet_mode(mirror_reference: Optional[bool], off_sheet: Optional[str]) 
 def from_mol_crystal_data(batch, sheet: Optional[int] = 1, pose_tol: float = 1e-2, special_tol: float = 0.1,
                           op_tol: float = 1e-6, allow_zp_gt1: bool = False, nonstandard: str = 'reexpress',
                           mirror_reference: Optional[bool] = None, metric_tol: float = 1e-6,
-                          off_sheet: Optional[str] = None):
+                          off_sheet: Optional[str] = None, frame_turns: bool = False):
     """Import MolCrystalData rows as descriptions in the standard setting ``SYM_OPS[sg]``.
 
     Parameters
@@ -657,6 +686,12 @@ def from_mol_crystal_data(batch, sheet: Optional[int] = 1, pose_tol: float = 1e-
         ``ImportInfo.sg_source`` the space group before the map (module docstring, Handedness).
         None: as ``mirror_reference`` says. ``mirror_reference`` given with an ``off_sheet`` it
         contradicts (True with another mode, False with ``'mirror_reference'``) raises.
+    frame_turns : bool
+        Before refusing a row as ``pose_mismatch``, try its aligned molecule turned 180 degrees about each principal
+        axis (``FRAME_TURNS``); a turn that rebuilds the stored atoms within ``pose_tol`` becomes the row's reference
+        ``X`` and the row is imported, flagged ``ImportInfo.frame_turned``. For rows posed from one known frame (a
+        search's rows: ``basin_set.write_basin_set``), where re-aligning the posed atoms of a symmetric molecule can
+        land 180 degrees away (``_batched``); the turn restores the frame the row was built in. Default False.
 
     Returns
     -------
@@ -692,16 +727,18 @@ def from_mol_crystal_data(batch, sheet: Optional[int] = 1, pose_tol: float = 1e-
     pose_dev = torch.full((B,), float('nan'), dtype=F64)
     min_sep = torch.full((B,), float('nan'), dtype=F64)
     metric_dev = torch.full((B,), float('nan'), dtype=F64)
+    frame_turned = torch.zeros(B, dtype=torch.bool)
     passed = [i for i in range(B) if reason[i] is None]
-    flags = (nonstd, reord, reexp, well, metric_dev)
+    flags = (nonstd, reord, reexp, well, metric_dev, frame_turned)
 
     empty = CrystalDescription.from_parts(torch.zeros(0, dtype=torch.long), torch.zeros(0, 6, dtype=F64),
                                           torch.zeros(0, 1, 3, dtype=F64), torch.zeros(0, 1, 3, 3, dtype=F64),
                                           torch.zeros(0, 1, dtype=torch.long), torch.zeros(0, dtype=torch.long))
     if not passed:
         return empty, _info(reason, rmask, ident, sg_all, zp_all, flags, pose_dev, min_sep, *_no_rows())
-    t, R, h, cell, sg, zp, Xs, zs, dev, sep, differ, mdev = _batched([rows[i] for i in passed], pose_tol,
-                                                                     [transforms[i] for i in passed])
+    t, R, h, cell, sg, zp, Xs, zs, dev, sep, differ, mdev, turned = _batched(
+        [rows[i] for i in passed], pose_tol, [transforms[i] for i in passed], frame_turns=frame_turns)
+    frame_turned[torch.tensor(passed)] = turned
     pidx = torch.tensor(passed)
     pose_dev[pidx] = dev
     min_sep[pidx] = sep
@@ -784,7 +821,7 @@ def _to_sheet_units(desc: CrystalDescription, sheet: int):
 
 def _info(reason, rmask, ident, sg, zp, flags, pose_dev, min_sep, row, mols, h_in, on_sheet, sohncke, sP, sp,
           mirrored, enant, sg_source):
-    nonstd, reord, reexp, well, metric_dev = flags
+    nonstd, reord, reexp, well, metric_dev, frame_turned = flags
     imported = torch.tensor([r is None for r in reason], dtype=torch.bool)
     return ImportInfo(imported=imported, reason=list(reason), reason_mask=rmask, identifier=ident, sg=sg,
                       z_prime=zp, stored_nonstandard=nonstd, ops_reordered=reord, setting_reexpressed=reexp,
@@ -792,4 +829,4 @@ def _info(reason, rmask, ident, sg, zp, flags, pose_dev, min_sep, row, mols, h_i
                       row=row, mols=mols,
                       zp_gt1=(zp[row] > 1) if len(row) else torch.zeros(0, dtype=torch.bool),
                       h_input=h_in, on_sheet=on_sheet, sohncke=sohncke, setting_P=sP, setting_p=sp,
-                      mirrored=mirrored, enantiomorph=enant, sg_source=sg_source)
+                      mirrored=mirrored, enantiomorph=enant, sg_source=sg_source, frame_turned=frame_turned)

@@ -53,6 +53,23 @@ Outputs go to `/scratch/mk8347/data/crystal_datasets/acridine/campaigns/acr_mlip
 `/scratch/mk8347/logs/acrmlip19-<job>_<task>.out`. Jobs run 24 h and resume from committed outputs when resubmitted;
 SIGUSR1 15 min before the walltime drains the stream, SIGTERM releases the run's lease (`<run>_owner.json`).
 
+## Band sets (training priors)
+`band.py MODEL` turns `<model>_search_traj.pt` into a band set, `<model>_band_10kT_0.1A_c2/` beside the run's outputs
+(`stream_search.write_band`, with no MLIP evaluation):
+- the states within 10 kT of the lowest minimum, thinned along each descent and then by a 0.1 A ball net within each
+  descent group;
+- each state's energy is its recorded one (`energy_from_traj`: an MLIP has no envelope, so the recorded E/kT times kT is
+  the energy);
+- each state again as its image under acridine's C2 (`molecule_images`; owner, 2026-11-25: augment explicitly), the same
+  crystal at a second FD point (`--no_images` leaves them out);
+- the importer recovers the frame each row was built in when re-aligning the posed atoms lands 180 degrees away
+  (`crystal_fd.io_mxt.from_mol_crystal_data(frame_turns=True)`, which `basin_set.write_basin_set` passes): without it,
+  1,248 of 1,251 MACE-CSP rows were refused as `pose_mismatch`.
+
+MACE-CSP, 2026-11-25: 931,290 states, 854,876 within 10 kT, 223,561 in the net, so 447,122 rows with the images. The
+GFN prior build (gfn-diffusion `configs/acr_nov25/build_prior.sbatch`) scores every row once through the trainer's
+analysis; on a 2,502-row test set its re-scores matched the recorded energies (median |d| 0.0002, max 0.0014 kJ/mol).
+
 ## Smoke (dev box)
 `python run.py MODEL --smoke DIR`: 4 pool seeds, 4 random starts, 4 slots, stages capped at 40 steps; CPU when CUDA is
 hidden. UMA-m has no local checkpoint.

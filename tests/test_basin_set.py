@@ -76,7 +76,7 @@ def test_written_rows_come_back_with_their_parameters_hessian_and_energies(tmp_p
                     identity={'merge_d2': 1.0})
     ds, header = read_basin_set(path)
     assert header['format'] == FORMAT and header['search']['kT'] == KT
-    assert header['counts'] == {'rows_in': len(rows), 'written': len(rows), 'refused': {}}
+    assert header['counts'] == {'rows_in': len(rows), 'written': len(rows), 'frame_turned': 0, 'refused': {}}
     assert len(ds) == len(rows)
     assert all(ds.status_names[int(s)] == 'canonical' for s in ds.status)
     c = ds.columns
@@ -115,3 +115,17 @@ def test_the_writer_needs_an_energy_record_and_rows(tmp_path):
     with pytest.raises(ValueError, match="lacks 'units'"):
         write_basin_set(_search_rows(1), str(tmp_path / 'b'), kT=KT, energy_attr='elj',
                         energy={'target': 'elj', 'model_id': 'x', 'per': 'molecule'}, search={}, identity={})
+
+
+def test_molecule_turns_finds_a_c2_and_nothing_on_an_asymmetric_molecule():
+    """stream_search.molecule_turns: the proper 180 degree turns of the aligned frame that map the molecule onto
+    itself. A planar C2v molecule (C2 axis through its N and O) has one; a random molecule none."""
+    from mxtaltools.crystal_fd.dataset import to_mol_crystal_data
+    from mxtaltools.crystal_search.stream_search import molecule_turns
+    pos = torch.tensor([[1.2, 0.7, 0.0], [-1.2, 0.7, 0.0], [0.7, -0.6, 0.0], [-0.7, -0.6, 0.0], [0.0, 1.5, 0.0],
+                        [0.0, -1.6, 0.0], [2.2, 1.0, 0.0], [-2.2, 1.0, 0.0]], dtype=F64)
+    z = torch.tensor([6, 6, 6, 6, 7, 8, 1, 1])
+    d = _canonical(2, 2, 5)[:1]
+    for mol, n in ((MoleculeRef.from_coords(pos, z), 1), (_molecule(11), 0)):
+        row = to_mol_crystal_data(d, [mol], torch.ones(1, dtype=torch.long), mode='body', identifier=['M'])[0]
+        assert len(molecule_turns(row)) == n

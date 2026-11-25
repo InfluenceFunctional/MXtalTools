@@ -101,7 +101,9 @@ def write_basin_set(rows: Sequence, path: str, *, kT: float, energy_attr: str, e
         # frame, built with std_orientation=True, so pose it the way the search built it
         c.pose_aunit(std_orientation=True)
         staged.append(c)
-    desc, info = from_mol_crystal_data(staged, sheet=sheet, off_sheet=off_sheet)
+    # frame_turns: re-aligning the posed atoms of a symmetric molecule (acridine, C2v) can land 180 degrees from the
+    # frame the search posed it in; the importer then tries the turned frame before refusing the row
+    desc, info = from_mol_crystal_data(staged, sheet=sheet, off_sheet=off_sheet, frame_turns=True)
     kept = info.row.long()
     if kept.numel() == 0:
         raise NoRowWritten(f'write_basin_set: the importer refused every row ({set(info.reason)})')
@@ -149,6 +151,7 @@ def write_basin_set(rows: Sequence, path: str, *, kT: float, energy_attr: str, e
     header.update({'format': FORMAT, 'kind': kind, 'energy': dict(energy), 'search': dict(search, kT=float(kT)),
                    'identity': dict(identity), 'sheets': {'sheet': sheet, 'off_sheet': off_sheet},
                    'counts': {'rows_in': len(rows), 'written': int(kept.numel()),
+                              'frame_turned': int(info.frame_turned[kept].sum()),
                               'refused': {str(k): int(v) for k, v in zip(*np.unique(
                                   [str(x) for x in info.reason if x is not None], return_counts=True))}}})
     ident = [str(r.identifier if isinstance(r.identifier, str) else r.identifier[0]) for r in src]

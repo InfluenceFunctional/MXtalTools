@@ -521,10 +521,31 @@ def _bare_template(row):
     return r
 
 
+def molecule_turns(template, tol: float = 0.05) -> list:
+    """The proper 180 degree turns about the principal axes (``crystal_fd.io_mxt.FRAME_TURNS``, as sign flips of the
+    aligned frame) that map ``template``'s molecule, aligned to the standard axes at handedness +1, onto itself: every
+    atom onto an atom of its element within ``tol`` A, one to one. Acridine (C2v): its C2 axis is the middle principal
+    axis, so ``[(-1, 1, -1)]``. A molecule without such a symmetry: ``[]``."""
+    from mxtaltools.crystal_building.utils import align_mol_batch_to_standard_axes
+    from mxtaltools.crystal_fd.io_mxt import FRAME_TURNS
+    b = collate_data_list([template.clone()])
+    align_mol_batch_to_standard_axes(b, handedness=None)
+    X, z = b.pos.double(), b.z.reshape(-1)
+    out = []
+    for s_ in FRAME_TURNS:
+        d = torch.cdist(X * torch.tensor(s_, dtype=torch.float64), X)
+        d[z[:, None] != z[None, :]] = math.inf
+        best = d.argmin(dim=1)
+        if float(d.min(dim=1).values.max()) < tol and len(set(best.tolist())) == len(best):
+            out.append(tuple(s_))
+    return out
+
+
 def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, key: str, band_kT: float,
                net_A: float, energy: dict, search: dict, identity: dict, device='cpu', predictor=None,
                cutoff: float = 10, supercell_size: int = 10, energy_chunk: int = 256, bands=None,
-               exp6_kwargs=None):
+               exp6_kwargs=None, energy_from_traj: bool = False, count_only: bool = False,
+               molecule_images: bool = False):
     """A band set at ``path`` (``basin_set.write_basin_set``, kind 'band') from a run's merged trajectories
     (``_merge_trajectories``' dict): the Z' = 1 states within ``band_kT`` of their condition's lowest library minimum
     (``library.f``, E/kT under the envelope), first thinned along each recorded segment (a start's stage: a state kept
@@ -537,9 +558,21 @@ def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, ke
     minimum; every hi at most ``band_kT``) the net is replaced by ``minima.banded_farthest_points``: per condition,
     farthest-point picks within each energy band, across descent groups, at most the budgets' sum. ``templates``
     maps a condition (identifier, space group, Z') to a row of its molecule. An existing folder at ``path`` is moved
-    aside. Returns (meta or None, the record for the effort file, the evaluations spent)."""
+    aside. ``energy_from_traj`` (MLIP targets only, ``minima.MLIP_TARGETS``): each kept state's ``key`` energy is its
+    recorded E/kT times ``kT`` (an MLIP has no envelope, so the recorded energy is the reporting one), and the
+    re-analysis computes the cheap terms only, without the predictor: no MLIP evaluation. ``molecule_images``: each
+    state of the net is written again at each of its molecule's proper 180 degree turn symmetries
+    (``molecule_turns``: acridine's C2), orientation R -> R diag(s), the same atoms and so the same crystal, which the
+    FD description (blind to the molecule's own symmetry) holds as a second point; column ``molecule_image`` is the
+    turn's index + 1 (0 for the state itself), and the record's ``image_elj_max_diff`` is the largest |eLJ| difference
+    between an image and its state (one crystal: float noise). ``count_only``: return after the net, writing nothing
+    (the record carries ``net`` and ``images``). Returns (meta or None, the record for the effort file, the
+    evaluations of the target spent)."""
     from mxtaltools.crystal_search import minima as mn
     from mxtaltools.crystal_search.basin_set import NoRowWritten, write_basin_set
+    if energy_from_traj and str(key).lower() not in mn.MLIP_TARGETS:
+        raise ValueError(f"write_band: energy_from_traj is for MLIP targets {mn.MLIP_TARGETS}; {key!r} reports on "
+                         f"another cutoff than its descent")
     if bands is not None and any(float(hi) > float(band_kT) for _, hi, _ in bands):
         raise ValueError(f"write_band: a band reaches above band_kT {band_kT}: {bands}")
     keys = [tuple(k_) for k_ in traj['keys']]
@@ -609,38 +642,87 @@ def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, ke
         f_rel = (f.double() - lo[sel].double())[order]
         net = order[mn.banded_farthest_points(x_id[order], idkeys, rg_n, f_rel, bands)]
     net = net[torch.argsort(f[net])]
-    # 4. crystals for the net only
+    # the rows to write: the net's states (ri: index into sel; rx, rh: identity description), then their images
+    ri, rx, rh = net, x_id[net], h_id[net]
+    rimg = torch.zeros(len(net), dtype=torch.long)
+    img_src = None
+    if molecule_images:
+        from mxtaltools.crystal_fd import so3
+        turns = {c: molecule_turns(templates[keys[c]]) for c in set(cond[sel[net]].tolist())}
+        src, s_rows, k_rows = [], [], []
+        for j, i in enumerate(net.tolist()):
+            for k_, s_ in enumerate(turns[int(cond[sel[i]])]):
+                src.append(j), s_rows.append(s_), k_rows.append(k_ + 1)
+        rec['molecule_turns'] = {str(keys[c]): [list(t_) for t_ in ts] for c, ts in turns.items()}
+        if src:
+            img_src = torch.tensor(src)
+            x_im = rx[img_src].clone()
+            R_im = so3.rotvec_to_matrix(x_im[:, 9:12].double()) * torch.tensor(s_rows, dtype=torch.float64)[:, None, :]
+            x_im[:, 9:12] = so3.matrix_to_rotvec(R_im).to(x_im.dtype)
+            xs_, hs_ = [], []
+            for lo_ in range(0, len(src), 2000):   # into the identity description, as the states were
+                part = img_src[lo_:lo_ + 2000]
+                base = []
+                for j in part.tolist():
+                    r = templates[keys[int(cond[sel[int(net[j])]])]].clone()
+                    r.aunit_handedness = rh[j].reshape(r.aunit_handedness.shape).to(r.aunit_handedness.dtype)
+                    base.append(r)
+                sub = mn._described(base, x_im[lo_:lo_ + 2000].double(), device, mn.identity_description)
+                xs_.append(torch.stack([r.full_cell_parameters().reshape(-1) for r in sub]).double())
+                hs_.append(torch.stack([r.aunit_handedness.reshape(-1) for r in sub]).float())
+                del base, sub
+            ri = torch.cat([net, net[img_src]])
+            rx, rh = torch.cat([rx, torch.cat(xs_)]), torch.cat([rh, torch.cat(hs_)])
+            rimg = torch.cat([rimg, torch.tensor(k_rows, dtype=torch.long)])
+    rec['images'] = int((rimg > 0).sum())
+    if count_only:
+        return None, dict(rec, net=int(len(net))), 0
+    # 4. crystals for the rows only
     kept_rows = []
-    for i in net.tolist():
+    for j, i in enumerate(ri.tolist()):
         r = templates[keys[int(cond[sel[i]])]].clone()
-        r.aunit_handedness = h_id[i].reshape(r.aunit_handedness.shape).to(r.aunit_handedness.dtype)
+        r.aunit_handedness = rh[j].reshape(r.aunit_handedness.shape).to(r.aunit_handedness.dtype)
         kept_rows.append(r)
-    reps = [dict(x=x_id[int(i)], hand=h_id[int(i)]) for i in net]
-    out = mn._reported(kept_rows, reps, key, cutoff, supercell_size, 1.0, predictor, exp6_kwargs, device,
-                       energy_chunk)
+    reps = [dict(x=rx[j], hand=rh[j]) for j in range(len(ri))]
+    if energy_from_traj:   # the cheap terms only; the target's energy is the recorded one
+        out = mn._reported(kept_rows, reps, 'elj', cutoff, supercell_size, 1.0, None, None, device, energy_chunk)
+        for r, i in zip(out, ri.tolist()):
+            setattr(r, key, torch.tensor([float(f[i]) * float(kT)], dtype=torch.float32))
+        n_evals = 0
+    else:
+        out = mn._reported(kept_rows, reps, key, cutoff, supercell_size, 1.0, predictor, exp6_kwargs, device,
+                           energy_chunk)
+        n_evals = len(out)
     del kept_rows
-    for j, (r, i) in enumerate(zip(out, net.tolist())):
+    if img_src is not None:   # an image is its state's crystal: the cheap energy agrees to float noise
+        e_ = torch.tensor([float(torch.as_tensor(r.elj).reshape(-1)[0]) for r in out], dtype=torch.float64)
+        rec['image_elj_max_diff'] = float((e_[len(net):] - e_[img_src]).abs().max())
+    for j, (r, i) in enumerate(zip(out, ri.tolist())):
         r.minimum_id = torch.tensor([j])
         r.minimum_f = torch.tensor([float(f[i])], dtype=torch.float64)
-        r.id_params = x_id[i].to(torch.float32).reshape(1, -1)
-        r.id_handedness = h_id[i].reshape(1, -1).to(torch.float32)
+        r.id_params = rx[j].to(torch.float32).reshape(1, -1)
+        r.id_handedness = rh[j].reshape(1, -1).to(torch.float32)
         r.polish_status = torch.tensor([-1])
-    q = sel[net]
+    q = sel[ri]
     extra = {'group_id': (traj['minimum_id'][q], 'the minimum the descent of this state ended at (-1: none)'),
              'start_index': (traj['start_index'][q], "the state's start (negative: a seed)"),
              'stage': (traj['stage'][q], 'the stage the state was evaluated in'),
              'step': (traj['step'][q], 'its step in that stage')}
+    if molecule_images:
+        extra['molecule_image'] = (rimg, "0: the state; k > 0: its image under the molecule's turn k - 1 "
+                                         "(stream_search.molecule_turns), the same crystal")
     search = dict(search, band=dict(band_kT=float(band_kT), net_A=float(net_A), states_in=int(len(cond)),
                                     in_band=rec['in_band'], path_thinned=rec['path_thinned'], net=int(len(net)),
-                                    bands=None if bands is None else [list(b_) for b_ in bands]))
+                                    bands=None if bands is None else [list(b_) for b_ in bands],
+                                    energy_from_traj=bool(energy_from_traj), images=rec['images']))
     _set_aside(path)
     try:
         meta = write_basin_set(out, path, kT=float(kT), energy_attr=key, energy=energy, search=search,
                                identity=identity, kind='band', extra_columns=extra)
     except (NotImplementedError, NoRowWritten) as e:   # no folder: Z' > 1 / tied lattice, or every row refused
-        return None, dict(rec, net=int(len(net)), reason=str(e)), len(out)
+        return None, dict(rec, net=int(len(net)), reason=str(e)), n_evals
     counts_ = (meta.get('provenance') or {}).get('counts') if isinstance(meta, dict) else None
-    return meta, dict(rec, path=path, net=int(len(net)), counts=counts_), len(out)
+    return meta, dict(rec, path=path, net=int(len(net)), counts=counts_), n_evals
 
 
 def load_stream_outputs(out_path, progress):

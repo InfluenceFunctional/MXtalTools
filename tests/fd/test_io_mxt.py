@@ -457,3 +457,25 @@ def test_io_mxt_imports_no_cctbx_or_gfn():
     r = subprocess.run([sys.executable, '-c', _FRESH, gfn], env=env, capture_output=True, text=True, timeout=300,
                        cwd=str(root))
     assert r.returncode == 0, r.stderr[-2000:]
+
+
+def test_frame_turns_recover_a_turned_build_frame(prot):
+    """A row whose stored orientation was computed in the aligned frame turned 180 degrees about a principal axis (the
+    frame re-aligning a symmetric molecule's posed atoms can land in: acridine, C2v) is refused as pose_mismatch by
+    default and imported with frame_turns, its reference the turned frame, rebuilding the stored atoms."""
+    from mxtaltools.crystal_fd import so3
+    row = _standard_row(prot, sg=2)
+    _, info0 = io_mxt.from_mol_crystal_data([row], **LEGACY)
+    assert bool(info0.imported[0]) and not bool(info0.frame_turned[0])
+    for s in io_mxt.FRAME_TURNS:
+        S = torch.diag(torch.tensor(s, dtype=F64))
+        o = row.aunit_orientation.clone()
+        R = so3.rotvec_to_matrix(o[:1, :3].double())[0]
+        o[0, :3] = so3.matrix_to_rotvec((R @ S)[None])[0].to(o.dtype)     # the same atoms, described from S X
+        turned = _mutated(row, aunit_orientation=o)
+        _, refused = io_mxt.from_mol_crystal_data([turned], **LEGACY)
+        assert refused.reason == ['pose_mismatch']
+        desc, info = io_mxt.from_mol_crystal_data([turned], frame_turns=True, **LEGACY)
+        assert bool(info.imported[0]) and bool(info.frame_turned[0]) and float(info.pose_dev[0]) < 1e-3
+        X0, X1 = info0.mols[0].pos, info.mols[0].pos
+        assert torch.allclose(X1, X0 * torch.tensor(s, dtype=X0.dtype), atol=1e-5)
