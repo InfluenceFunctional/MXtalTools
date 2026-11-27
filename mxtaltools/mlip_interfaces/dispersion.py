@@ -72,10 +72,38 @@ class D3Dispersion:
         e_i, e_s, e_g = batched_pbc_neighbour_list(pos.detach(), batch_ind, cells_t.detach(), self.cutoff, pbc=pbc)
         shifts = fractional_transform(e_s.to(T_fc.dtype), T_fc[e_g]) if pbc else pos.new_zeros((e_g.numel(), 3))
         # torch-dftd: r_ij = |pos_i - (pos_j + shift)|, the neighbour list's convention; `cell` sizes the per-graph
-        # sum (and is read only by the three-body term, which is off). With no n_chunks given, the C6 step is split
-        # into blocks of about EDGES_PER_CHUNK edges: unsplit, 8 crystals of up to 160 atoms at 15 A ran a 6.4 GB
-        # GPU cap out of memory inside it (2026-11-19)
-        self.module.n_chunks = self.n_chunks or max(1, -(-e_i.shape[1] // EDGES_PER_CHUNK))
-        e = self.module.calc_energy_batch(z.long(), pos.double(), e_i, cell=cells_t.double(), shift_pos=shifts.double(),
-                                          batch=batch_ind, batch_edge=e_g, damping=self.damping)
-        return e.to(pos.dtype)
+        # sum (and is read only by the three-body term, which is off). The graphs go to torch-dftd in groups of at
+        # most EDGES_PER_CHUNK edges (one graph alone when it has more), each graph's energy depending on its own
+        # atoms and edges only. This bounds the peak: unsplit, 8 crystals of up to 160 atoms at 15 A ran a 6.4 GB GPU
+        # cap out of memory (2026-11-19). It also keeps torch-dftd's own C6 chunking (n_chunks) off multi-graph
+        # calls: it sizes a chunk as ceil(n_edges / n_chunks) in float32, which past ~2^24 edges rounds down and drops
+        # the last edges (99,258,020 edges in 398 chunks lost 4 and raised a size mismatch: acr_nov25 tb_macecspl,
+        # 2026-11-27)
+        G = T_fc.shape[0]
+        order = torch.argsort(e_g, stable=True)
+        e_i, e_g, shifts = e_i[:, order], e_g[order], shifts[order]
+        n_e = torch.bincount(e_g, minlength=G).tolist()
+        a_ptr = [0] + torch.cumsum(torch.bincount(batch_ind, minlength=G), 0).tolist()
+        e_ptr = [0]
+        for n in n_e:
+            e_ptr.append(e_ptr[-1] + n)
+        out, g0 = [], 0
+        while g0 < G:
+            g1 = g0 + 1
+            while g1 < G and e_ptr[g1 + 1] - e_ptr[g0] <= EDGES_PER_CHUNK:
+                g1 += 1
+            (a0, a1), (s0, s1) = (a_ptr[g0], a_ptr[g1]), (e_ptr[g0], e_ptr[g1])
+            n_edges = s1 - s0
+            # one graph over EDGES_PER_CHUNK: torch-dftd's chunks, exact below 2^24 edges (the float32 quotient's
+            # error stays under 1 / n_chunks)
+            k = self.n_chunks or -(-n_edges // EDGES_PER_CHUNK)
+            if k > 1 and n_edges >= 2 ** 24:
+                raise ValueError(f'D3Dispersion: one graph with {n_edges} edges at cutoff {self.cutoff} A; torch-dftd '
+                                 f'chunks it inexactly past 2^24 edges')
+            self.module.n_chunks = k if k > 1 else None
+            out.append(self.module.calc_energy_batch(
+                z[a0:a1].long(), pos[a0:a1].double(), e_i[:, s0:s1] - a0, cell=cells_t[g0:g1].double(),
+                shift_pos=shifts[s0:s1].double(), batch=batch_ind[a0:a1] - g0, batch_edge=e_g[s0:s1] - g0,
+                damping=self.damping))
+            g0 = g1
+        return torch.cat(out).to(pos.dtype)

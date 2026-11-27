@@ -65,3 +65,21 @@ def test_gradient_in_positions_and_cell():
     with torch.no_grad():
         fd = (d3(zt, p + h * vp, bi, T + h * vT).sum() - d3(zt, p - h * vp, bi, T - h * vT).sum()) / (2 * h)
     assert float((gp * vp).sum() + (gT * vT).sum()) == pytest.approx(float(fd), rel=1e-5)
+
+
+def test_graphs_scored_in_edge_groups_match_one_call(monkeypatch):
+    """the graphs go to torch-dftd in groups of at most EDGES_PER_CHUNK edges (a graph with more alone, through
+    torch-dftd's own chunks); each graph's energy is the one-call value"""
+    import mxtaltools.mlip_interfaces.dispersion as disp
+    systems = [_system(seed=s) for s in range(5)]
+    z = torch.tensor(np.concatenate([s[0] for s in systems]))
+    pos = torch.tensor(np.concatenate([s[1] for s in systems]))
+    bi = torch.tensor(sum([[g] * len(s[0]) for g, s in enumerate(systems)], []))
+    T = torch.tensor(np.stack([s[2].T for s in systems]))
+    one = D3Dispersion(cutoff=CUT, cnthr=CUT)(z, pos, bi, T)
+    per_graph = [_reference(*s, True) for s in systems]
+    for cap in (10 ** 9, 2000, 700, 50):       # one call; several graphs per call; one per call; under one graph
+        monkeypatch.setattr(disp, 'EDGES_PER_CHUNK', cap)
+        e = D3Dispersion(cutoff=CUT, cnthr=CUT)(z, pos, bi, T)
+        assert e.tolist() == pytest.approx(per_graph, rel=1e-9), cap
+        assert e.tolist() == pytest.approx(one.tolist(), rel=1e-12), cap
