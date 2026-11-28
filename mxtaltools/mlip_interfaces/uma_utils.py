@@ -1428,6 +1428,10 @@ def merge_uma_on(predictor, uma_batch_one):
     assert int(uma_batch_one.natoms.numel()) == 1, 'merge on one system'
     counts, charge, spin, dataset = _composition_key(uma_batch_one)
     exact = _router_counts_exact(predictor)
+    if not hasattr(type(predictor), '_lazy_init'):
+        import fairchem.core
+        raise RuntimeError(f'merge_mole needs fairchem 2.16 or later (its predict unit\'s _lazy_init merges the experts '
+                           f'before moving the model); this is fairchem {getattr(fairchem.core, "__version__", "?")}')
     predictor._lazy_init(uma_batch_one.cpu())
     lifted = 0
     for m in predictor.model.modules():
