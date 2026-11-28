@@ -755,6 +755,14 @@ def compute_crystal_uma_on_mxt_batch(batch,
             batch_to_fairchem_atomicdata(batch, std_orientation, pbc, force_rebuild))
     _PHASE_SECONDS['build'] += time.perf_counter() - _t
 
+    # merge_mole (init_uma_crystal_predictor): the experts merge on the first PERIODIC call's first crystal; a batch
+    # they do not route (merged_routes), and any call before that merge, goes to an unmerged copy of the model
+    if bool(getattr(getattr(predictor, 'inference_settings', None), 'merge_mole', False)):
+        if getattr(predictor, '_mxt_merged_key', None) is None and pbc:
+            merge_uma_on(predictor, atomicdata_list_to_batch([uma_batch.get_example(0)]))
+        if getattr(predictor, '_mxt_merged_key', None) is None or not merged_routes(predictor, uma_batch):
+            predictor = _unmerged_for(predictor)
+
     if _predictor_wants_external_graph(predictor):
         global _EXT_GRAPH_CALLS
         _t = time.perf_counter()
@@ -1172,7 +1180,8 @@ def crystal_inference_settings(activation_checkpointing: bool = True,
                                compile: bool = False,
                                edge_chunk_size: Optional[int] = None,
                                external_graph_gen: Optional[bool] = None,
-                               tf32: bool = True):
+                               tf32: bool = True,
+                               merge_mole: bool = False):
     """
     Build a new fairchem InferenceSettings for crystal energy prediction.
 
@@ -1218,9 +1227,13 @@ def crystal_inference_settings(activation_checkpointing: bool = True,
     init_uma_crystal_predictor's docstring for when it pays and what to set
     edge_chunk_size to.
 
-    merge_mole is NOT exposed: it asserts natoms.numel() == 1 and assumes fixed
-    composition/charge/spin, which a batch of different crystals violates. That is
-    why the 'turbo' preset cannot be adopted wholesale despite its other flags.
+    merge_mole, off by default: fairchem merges the mixture of experts on the first
+    prediction's single system and then asserts one system per call. A batch of
+    crystals of ONE composition, charge, spin and task has one set of expert mixing
+    coefficients, so the merged model is exact for all of it; ``merge_mole=True``
+    on :func:`init_uma_crystal_predictor` merges on the first periodic crystal and
+    replaces fairchem's one-system guard with :func:`merged_routes`; a batch that does
+    not route the same runs unmerged. See init_uma_crystal_predictor.
 
     Parameters
     ----------
@@ -1234,6 +1247,8 @@ def crystal_inference_settings(activation_checkpointing: bool = True,
         None resolves to :data:`USE_UMA_EXTERNAL_GRAPH` when this function is called.
         True means the caller supplies the neighbour list
         (:func:`attach_external_graph`); False means the model builds it internally.
+    merge_mole : bool, default False
+        Passed through (see above and :func:`init_uma_crystal_predictor`).
     tf32 : bool, default True
         TF32 matmuls. They make the energy noisy at the level a relaxation resolves: eSEN-S
         (OMC25) on 8 MIPCAS crystals, 2026-10-30, one batch evaluated four times spread by
@@ -1254,7 +1269,7 @@ def crystal_inference_settings(activation_checkpointing: bool = True,
     return InferenceSettings(
         tf32=tf32,                      # True: what the old code set, minus the global mutation
         activation_checkpointing=activation_checkpointing,
-        merge_mole=False,               # never safe for a multi-crystal batch
+        merge_mole=merge_mole,          # only with init_uma_crystal_predictor's routing check
         compile=compile,
         # True = we build the neighbour list and hand it in; the model skips its
         # internal otf_graph entirely. See USE_UMA_EXTERNAL_GRAPH for the measured
@@ -1269,7 +1284,8 @@ def init_uma_crystal_predictor(model_path, device, inference_settings=None,
                                compile: bool = False,
                                edge_chunk_size: Optional[int] = None,
                                activation_checkpointing: bool = True,
-                               tf32: bool = True):
+                               tf32: bool = True,
+                               merge_mole: bool = False):
     """
     Load a UMA predict unit configured for energy-only crystal inference.
 
@@ -1294,6 +1310,19 @@ def init_uma_crystal_predictor(model_path, device, inference_settings=None,
         matters.
     tf32 : bool, default True
         Forwarded to :func:`crystal_inference_settings`, which gives its measured noise.
+    merge_mole : bool, default False
+        Merge UMA's mixture of experts once, for runs whose every crystal has ONE composition, charge, spin and task
+        (a single molecule at one Z). Unmerged, each expert layer builds the mixed weight for every crystal of a
+        call and loops over the crystals; merged, it is one plain linear layer. The merge happens on the first call
+        of :func:`compute_crystal_uma_on_mxt_batch`, on a CPU copy of that call's first crystal
+        (:func:`merge_uma_on`), which waits for the first periodic call. A batch the merged experts do not route
+        exactly as that crystal (:func:`merged_routes`: element fractions, or counts for a version-1.0 model, charge,
+        spin, task), and any call before the merge, such as an isolated-molecule gas leg, runs on an unmerged copy
+        of the model built on first need, so every batch gets the unmerged energy. A model without experts (eSEN)
+        raises.
+        Measured 2026-11-28 on acridine (UMA-s 1.1, 16 crystals, local GPU): 0.29 s merged against 0.22 s per
+        crystal unmerged, as fast as eSEN-S (0.31 s); merged against unmerged energies, 24 crystals: max 0.040,
+        median 0.008 kJ/mol per molecule, the unmerged model against itself 0.022 (TF32).
 
     Returns
     -------
@@ -1358,8 +1387,88 @@ def init_uma_crystal_predictor(model_path, device, inference_settings=None,
             activation_checkpointing=activation_checkpointing,
             compile=compile,
             edge_chunk_size=edge_chunk_size,
-            tf32=tf32)
-    return _build_uma_crystal_predictor(model_path, device, inference_settings)
+            tf32=tf32,
+            merge_mole=merge_mole)
+    predictor = _build_uma_crystal_predictor(model_path, device, inference_settings)
+    if bool(getattr(predictor.inference_settings, 'merge_mole', False)):
+        backbone = predictor.model.module.backbone
+        if int(getattr(backbone, 'num_experts', 0) or 0) == 0:
+            raise ValueError(f'merge_mole: {model_path} has no mixture of experts to merge '
+                             f'({type(backbone).__name__})')
+    predictor._mxt_merged_key = None   # set by merge_uma_on
+    predictor._mxt_unmerged = None     # the same model unmerged, for the batches the merged one does not route
+    predictor._mxt_build = (model_path, device)
+    predictor._mxt_unmerged_calls = 0
+    return predictor
+
+
+def _composition_key(uma_batch):
+    """([G, 128] element counts per system, [G] charge, [G] spin, [G] task names) of a fairchem batch"""
+    z = uma_batch.atomic_numbers.long()
+    g = uma_batch.batch.long()
+    n_sys = int(uma_batch.natoms.numel())
+    counts = torch.zeros(n_sys, 128, dtype=torch.long, device=z.device)
+    counts.index_put_((g, z), torch.ones_like(z), accumulate=True)
+    return (counts, uma_batch.charge.reshape(-1).long(), uma_batch.spin.reshape(-1).long(),
+            list(uma_batch.dataset))
+
+
+def _router_counts_exact(predictor):
+    """Whether UMA's expert router reads exact element counts rather than fractions: fairchem's composition embedding
+    is a mean over atoms (escn_moe.set_MOLE_coefficients) that also counts its zero initial value for model version
+    1.0 (index_reduce_ include_self), so there a molecule and a cell of four of it route differently"""
+    version = getattr(predictor.model.module.backbone, 'model_version', None)
+    return version is None or abs(float(version) - 1.0) < 1e-6
+
+
+def merge_uma_on(predictor, uma_batch_one):
+    """Merge ``predictor``'s mixture of experts on a ONE-system fairchem batch and lift fairchem's one-system guard;
+    :func:`merged_routes` decides which later batches the merged model serves. fairchem merges inside its lazy init,
+    before it moves the model to its device, so the merge reads a CPU copy of the system."""
+    assert int(uma_batch_one.natoms.numel()) == 1, 'merge on one system'
+    counts, charge, spin, dataset = _composition_key(uma_batch_one)
+    exact = _router_counts_exact(predictor)
+    predictor._lazy_init(uma_batch_one.cpu())
+    lifted = 0
+    for m in predictor.model.modules():
+        if getattr(m, '_merged_composition', None) is not None:
+            m._merged_composition = None
+            lifted += 1
+    if lifted == 0:
+        raise RuntimeError("merge_mole: no merged module carries fairchem's composition guard; the fairchem internals "
+                           "this relies on (lazy init, _merged_composition) have changed")
+    predictor._mxt_merged_key = (counts[0].cpu(), int(charge[0]), int(spin[0]), dataset[0], exact)
+
+
+def merged_routes(predictor, uma_batch):
+    """True when every system of ``uma_batch`` routes through UMA's experts exactly as the crystal the predictor was
+    merged on (merge_uma_on): the same element fractions (exact counts for a version-1.0 model, see
+    _router_counts_exact), charge, spin and task. fairchem's own merged-model check compares fractions, charge, spin
+    and task the same way."""
+    counts0, charge0, spin0, task0, exact = predictor._mxt_merged_key
+    counts, charge, spin, dataset = _composition_key(uma_batch)
+    c0 = counts0.to(counts.device)[None]
+    if exact:
+        same = (counts == c0).all(1)
+    else:   # proportional: counts_i / n_i == counts0 / n0, in integers
+        same = (counts * c0.sum() == c0 * counts.sum(1, keepdim=True)).all(1)
+    same &= (charge == charge0) & (spin == spin0)
+    same &= torch.tensor([d == task0 for d in dataset], device=counts.device, dtype=torch.bool)
+    return bool(same.all())
+
+
+def _unmerged_for(predictor):
+    """The same checkpoint and settings, experts not merged: built on first need and kept"""
+    if predictor._mxt_unmerged is None:
+        import copy
+        settings = copy.copy(predictor.inference_settings)
+        settings.merge_mole = False
+        path, device = predictor._mxt_build
+        predictor._mxt_unmerged = _build_uma_crystal_predictor(path, device, settings)
+        print('merge_mole: a batch the merged UMA experts do not route (another composition, charge, spin or task, '
+              'or a call before the first periodic crystal) goes to an unmerged copy of the model', flush=True)
+    predictor._mxt_unmerged_calls += 1
+    return predictor._mxt_unmerged
 
 
 def _build_uma_crystal_predictor(model_path, device, inference_settings):
