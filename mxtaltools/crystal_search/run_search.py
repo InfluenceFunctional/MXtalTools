@@ -127,13 +127,14 @@ def discard_intermediates(path):
         os.remove(path)
 
 
-def closest_intermolecular_contact(batch, cluster_cutoff=10.0, pair_cutoff=3.0):
+def closest_intermolecular_contact(batch, cluster_cutoff=10.0, pair_cutoff=3.0, std_orientation=True):
     """[num_graphs] shortest atom-atom distance between different molecules of each crystal (Angstrom; inf when no pair
-    lies within pair_cutoff), in the standard orientation the optimiser scores. The cluster is built at cluster_cutoff,
-    as the search stages build theirs: at 3-4 A the cluster builder left out molecules holding the closest pair (one
-    acridine calibration crystal read 2.02 A at 3 A, 1.53 A at 5, 6 and 10 A)."""
+    lies within pair_cutoff), built with ``std_orientation`` as the caller's energy builds the crystal (True: the
+    standard orientation the search optimiser scores; GFN's analysis builds with False). The cluster is built at
+    cluster_cutoff, as the search stages build theirs: at 3-4 A the cluster builder left out molecules holding the
+    closest pair (one acridine calibration crystal read 2.02 A at 3 A, 1.53 A at 5, 6 and 10 A)."""
     with torch.no_grad():
-        cluster = batch.mol2cluster(cutoff=cluster_cutoff, supercell_size=10, std_orientation=True)
+        cluster = batch.mol2cluster(cutoff=cluster_cutoff, supercell_size=10, std_orientation=std_orientation)
         cluster.construct_radial_graph(cutoff=pair_cutoff)
         d = cluster.edges_dict['intermolecular_dist'].flatten()
         b = cluster.edges_dict['intermolecular_dist_batch'].flatten().long()
