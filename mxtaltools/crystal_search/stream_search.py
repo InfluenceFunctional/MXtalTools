@@ -126,7 +126,8 @@ component of its force in the FD identity metric's Angstrom-like coordinates is 
 ``energy_noise`` (kT) it accepts a step within the energy's noise on the slope test (``_bfgs_step``). The row is
 emitted at its accepted point, where the force was taken. An endpoint whose bfgs stage ended on its own (force test
 or giving up; not cascaded or at the step cap, which are kept with status 2 and are no minimum) is then matched as its
-minimum (``minima.finish_endpoints``). One that matches no known minimum takes one gradient and Hessian: positive
+minimum (``minima.finish_endpoints``). One that matches no known minimum takes one gradient and Hessian (unless
+``minima.check`` is false: then it is added as it is): positive
 semi-definite with a small Newton decrement, it is a new minimum; otherwise (a saddle, which the force test cannot tell
 from a minimum, or a row that gave up short of one) its descent is finished by ``minima.bfgs_polish`` (status 6, a
 saddle kept on the row). Repeats take none. Minima are identified by a ball of ``minima.merge_A`` in that metric, captured
@@ -1359,7 +1360,8 @@ def stream_search(config, samples_to_optim, device, out_path, progress, num_samp
                                                              lj_envelope=mcfg['lj_envelope'],
                                                              merge_d2=float(mcfg['merge_A']) ** 2, device=device,
                                                              energy_chunk=energy_chunk[0], exp6_kwargs=exp6_kw,
-                                                             max_iter=int(mcfg['max_iter']), tol=float(mcfg['tol']))
+                                                             max_iter=int(mcfg['max_iter']), tol=float(mcfg['tol']),
+                                                             check=bool(mcfg['check']))
                         break
                     done_rows, eff = mn.finish_minima(rows, library, key, float(mcfg['kT']), cutoff=cutoff,
                                                       predictor=predictors.get(key),

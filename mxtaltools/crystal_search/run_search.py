@@ -55,7 +55,7 @@ def check_fd_refold_stages(opt_stages, coord):
 
 
 MINIMA_DEFAULTS = dict(kT=None, capture_d2=9.0, capture_every=10, merge_d2=1.0, max_iter=40, tol=None, lj_envelope=1.0,
-                       polish=None, capture_A=0.2, merge_A=0.2)
+                       polish=None, capture_A=0.2, merge_A=0.2, check=True)
 # capture_A / merge_A: the endpoint mode's (polish 'none') ball radii in A of the FD identity metric. On MIPCAS eLJ
 # (2026-11-06, fixed-bfgs stage, 998 descents) a 0.1-0.3 A capture saved 11-14% of the descents' evaluations and sent
 # 0.13-0.15% of captured descents to another minimum (0.8% at 0.5 A); band minima were 1.3 A apart at P10.
@@ -72,7 +72,10 @@ def check_minima_config(config):
     ``max_iter`` and ``tol``
     (the polish's; ``tol`` defaults to 1e-4 kT, or ``MLIP_TOL`` on an MLIP target), ``polish`` ('newton' or 'bfgs';
     default by target, ``minima.finish_minima``; 'none', in the stream only: each last-stage endpoint is its minimum,
-    ``minima.finish_endpoints``, with no Hessian, identified and captured by balls of ``merge_A`` and ``capture_A``), ``lj_envelope`` (A; None for the hard cutoff, which leaves the LJ Hessian undefined at
+    ``minima.finish_endpoints``, with no Hessian, identified and captured by balls of ``merge_A`` and ``capture_A``), ``check``
+(polish 'none' only; default true: a new endpoint takes one Hessian and a saddle is descended; false: every new
+endpoint is added as it is, saddles included, with no Hessian -- for searches whose output is only a prior's states),
+``lj_envelope`` (A; None for the hard cutoff, which leaves the LJ Hessian undefined at
     the cutoff). Raises ValueError on an unknown key, a kT that is not positive, or a last stage the polish cannot
     follow: a target that is not an energy (``minima.ENERGY_TARGETS``), a clamp-mode stage (the polish moves centres
     freely and re-expresses them in the ASYM_UNITS box), ``enforce_reduced`` (the polish has no wall term, so a row
@@ -107,6 +110,10 @@ def check_minima_config(config):
         m['capture_A'], m['merge_A'] = float(m['capture_A']), float(m['merge_A'])
         if not m['capture_A'] >= 0 or not m['merge_A'] > 0:
             raise ValueError(f"cfg:minima: capture_A must be >= 0 and merge_A positive (A), got {m}")
+    if not isinstance(m['check'], bool):
+        raise ValueError(f"cfg:minima.check must be true or false, got {m['check']!r}")
+    if not m['check'] and m['polish'] != 'none':
+        raise ValueError("cfg:minima.check false skips the endpoint mode's Hessian check: it needs polish 'none'")
     return m
 
 

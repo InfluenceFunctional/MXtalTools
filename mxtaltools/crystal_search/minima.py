@@ -1111,7 +1111,8 @@ def _reported(rows, reps, optim_target, cutoff, supercell_size, repulsion, predi
 def finish_endpoints(rows: list, library: MinimaLibrary, optim_target: str, kT: float, cutoff: float = 10,
                      supercell_size: int = 10, predictor=None, exp6_kwargs: Optional[dict] = None,
                      repulsion: float = 1.0, lj_envelope: Optional[float] = 1.0, merge_d2: float = 0.04,
-                     device='cpu', energy_chunk: int = 256, max_iter: int = 40, tol: float = 1e-4):
+                     device='cpu', energy_chunk: int = 256, max_iter: int = 40, tol: float = 1e-4,
+                     check: bool = True):
     """``finish_minima`` without a polish or Hessians: each row's last-stage endpoint is its minimum (the endpoint
     mode, ``minima.polish: 'none'``; the last stage must converge it, e.g. a bfgs stage with ``fmax``). ``library``
     is a ball library (``MinimaLibrary(ball=True)``) and ``merge_d2`` a squared radius in A^2.
@@ -1134,7 +1135,10 @@ def finish_endpoints(rows: list, library: MinimaLibrary, optim_target: str, kT: 
       negative direction: the side the descent was on), re-described, and matched or added in ascending energy
       (status 6); a saddle is kept on the row (``saddle_params``, ``saddle_f``); an endpoint the polish does not
       converge gets status 2 and is no minimum. Repeats never take a Hessian: their library entry was checked when
-      added.
+      added. With ``check`` false (``cfg:minima.check``) no candidate takes a Hessian: each is added as it is (status
+      5), a saddle or a row that gave up included, and none is descended further (pool8 eLJ P-1, 4,987 starts,
+      2026-12-02: the check took 6% of the run's evaluations and its saddle descents reached 24 minima within 5 kT
+      that no other start reached; the same evaluations as random starts would reach about 64).
 
     Every returned row is re-analysed as ``finish_minima``'s are and carries ``minimum_id``, ``recapture``,
     ``polish_status``, ``minimum_f``, ``id_params``, ``id_handedness``, ``saddle_params`` [1, d] and ``saddle_f`` (NaN
@@ -1196,45 +1200,46 @@ def finish_endpoints(rows: list, library: MinimaLibrary, optim_target: str, kT: 
                 cand.append(j)
         steps = []
         if cand:  # new candidates: one Hessian each; a saddle's descent is finished by bfgs_polish
-            _, Gc, Hc = E.fgh(x_id[cand], torch.tensor(cand))
-            effort['n_h'] += len(cand)
-            lam, V = torch.linalg.eigh(Hc)
-            psd = candidate_is_minimum(Hc)
-            done_ = psd & (_decrement(lam, V, Gc) < tol)
-            saddle = {j for j, ok in zip(cand, psd.tolist()) if not ok}
-            sad = [j for j, ok in zip(cand, done_.tolist()) if not ok]
-            if sad:
-                res = bfgs_polish(StageEnergy([sub[j] for j in sad], optim_target, kT, cutoff=cutoff,
-                                              supercell_size=supercell_size, predictor=predictor,
-                                              lj_envelope=lj_envelope, exp6_kwargs=exp6_kwargs, device=device,
-                                              chunk=energy_chunk), x_id[sad], max_iter=max_iter, tol=tol,
-                                  trace=steps)
-                for k_ in ('n_f', 'n_g', 'n_h'):
-                    effort[k_] += int(res[k_].sum())
-                xs = res['x']
-                ok_box = _inside_clean_box([sub[j] for j in sad], xs, device)
-                d_id = _described([sub[j] for j in sad], xs, device, identity_description)
-                d_rep = _described([sub[j] for j in sad], xs, device, canonicalize_aunit)
-                for k_, j in enumerate(sad):
-                    i = todo[j]
-                    path = [(x_, f_, g_) for q, x_, f_, g_ in steps if q == k_]
-                    effort['slides'][i] = dict(x=torch.stack([x_ for x_, _, _ in path]) if path else
-                                               torch.zeros(0, d, dtype=F64),
-                                               f=torch.tensor([f_ for _, f_, _ in path], dtype=F64),
-                                               g=torch.stack([g_ for _, _, g_ in path]) if path else
-                                               torch.zeros(0, d, dtype=F64),
-                                               hand=sub[j].aunit_handedness.reshape(-1).clone(), saddle=x_id[j].clone())
-                    if j in saddle:
-                        sad_x[i], sad_f[i] = x_id[j].clone(), float(F[j])
-                    if int(res['status'][k_]) != 1 or not bool(ok_box[k_]):
-                        status[i] = 2 if int(res['status'][k_]) != 1 else 4
-                        continue
-                    ident[i] = dict(x=d_id[k_].full_cell_parameters().reshape(-1).double(),
-                                    hand=d_id[k_].aunit_handedness.reshape(-1))
-                    rep[i] = dict(x=d_rep[k_].full_cell_parameters().reshape(-1).double(),
-                                  hand=d_rep[k_].aunit_handedness.reshape(-1))
-                    out_f[i] = float(res['f'][k_])
-                    status[i] = 6
+            if check:  # cfg:minima.check false: every candidate is added as it is
+                _, Gc, Hc = E.fgh(x_id[cand], torch.tensor(cand))
+                effort['n_h'] += len(cand)
+                lam, V = torch.linalg.eigh(Hc)
+                psd = candidate_is_minimum(Hc)
+                done_ = psd & (_decrement(lam, V, Gc) < tol)
+                saddle = {j for j, ok in zip(cand, psd.tolist()) if not ok}
+                sad = [j for j, ok in zip(cand, done_.tolist()) if not ok]
+                if sad:
+                    res = bfgs_polish(StageEnergy([sub[j] for j in sad], optim_target, kT, cutoff=cutoff,
+                                                  supercell_size=supercell_size, predictor=predictor,
+                                                  lj_envelope=lj_envelope, exp6_kwargs=exp6_kwargs, device=device,
+                                                  chunk=energy_chunk), x_id[sad], max_iter=max_iter, tol=tol,
+                                      trace=steps)
+                    for k_ in ('n_f', 'n_g', 'n_h'):
+                        effort[k_] += int(res[k_].sum())
+                    xs = res['x']
+                    ok_box = _inside_clean_box([sub[j] for j in sad], xs, device)
+                    d_id = _described([sub[j] for j in sad], xs, device, identity_description)
+                    d_rep = _described([sub[j] for j in sad], xs, device, canonicalize_aunit)
+                    for k_, j in enumerate(sad):
+                        i = todo[j]
+                        path = [(x_, f_, g_) for q, x_, f_, g_ in steps if q == k_]
+                        effort['slides'][i] = dict(x=torch.stack([x_ for x_, _, _ in path]) if path else
+                                                   torch.zeros(0, d, dtype=F64),
+                                                   f=torch.tensor([f_ for _, f_, _ in path], dtype=F64),
+                                                   g=torch.stack([g_ for _, _, g_ in path]) if path else
+                                                   torch.zeros(0, d, dtype=F64),
+                                                   hand=sub[j].aunit_handedness.reshape(-1).clone(), saddle=x_id[j].clone())
+                        if j in saddle:
+                            sad_x[i], sad_f[i] = x_id[j].clone(), float(F[j])
+                        if int(res['status'][k_]) != 1 or not bool(ok_box[k_]):
+                            status[i] = 2 if int(res['status'][k_]) != 1 else 4
+                            continue
+                        ident[i] = dict(x=d_id[k_].full_cell_parameters().reshape(-1).double(),
+                                        hand=d_id[k_].aunit_handedness.reshape(-1))
+                        rep[i] = dict(x=d_rep[k_].full_cell_parameters().reshape(-1).double(),
+                                      hand=d_rep[k_].aunit_handedness.reshape(-1))
+                        out_f[i] = float(res['f'][k_])
+                        status[i] = 6
             for j in sorted([j for j in cand if status[todo[j]] in (5, 6)], key=lambda j: out_f[todo[j]]):
                 i = todo[j]
                 rg = molecule_rg(rows[i])

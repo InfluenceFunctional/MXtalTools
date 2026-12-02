@@ -398,3 +398,28 @@ def test_band_templates_drop_the_search_rows_analysis_outputs(mol):
     assert not set(ss.BAND_TEMPLATE_DROP) & set(bare.keys())
     assert set(ss.BAND_TEMPLATE_DROP) <= set(r.keys())
     assert torch.equal(bare.full_cell_parameters(), r.full_cell_parameters()) and torch.equal(bare.pos, r.pos)
+
+
+def test_check_false_adds_new_endpoints_without_a_hessian(mol, tmp_path, monkeypatch):
+    """cfg:minima.check false: no new candidate takes a Hessian or a saddle descent, even where every one would be
+    a saddle; each is added as it is (status 5). The key is refused off the endpoint mode and when not a bool."""
+    n = 4
+    monkeypatch.setattr(rs, 'init_samples_to_optim', lambda config, target=None, num_samples=None: _placeholders(mol, n))
+    monkeypatch.setattr(mn, 'candidate_is_minimum', lambda H: torch.zeros(len(H), dtype=torch.bool))
+    calls = []
+    monkeypatch.setattr(mn, 'bfgs_polish', lambda *a, **k: calls.append(1))
+    real_fgh = mn.StageEnergy.fgh
+    hess = []
+    monkeypatch.setattr(mn.StageEnergy, 'fgh', lambda self, *a, **k: hess.append(1) or real_fgh(self, *a, **k))
+    cfg = _endpoint_cfg(tmp_path, n)
+    cfg.minima.check = False
+    out = rs.crystal_search(cfg)
+    own = [r for r in out if int(r.minimum_id) >= 0 and not bool(r.recapture)]
+    assert own and all(int(r.polish_status) == 5 for r in own)
+    assert not calls and not hess
+    assert all(math.isnan(float(r.saddle_f)) for r in out)
+    bfgs = dict(STAGE, optimizer_func='bfgs', fmax=0.05)
+    ok = _cfg(opt=[dict(STAGE), bfgs], minima={'kT': 1.0, 'polish': 'none'})
+    for minima in ({'kT': 1.0, 'polish': 'none', 'check': 'no'}, {'kT': 1.0, 'check': False}):
+        with pytest.raises(ValueError):
+            rs.check_minima_config(SimpleNamespace(**dict(vars(ok), minima=minima)))
