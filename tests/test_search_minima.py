@@ -524,3 +524,20 @@ def test_polishes_never_move_held_coordinates(polish):
     res = polish(_HeldQuadratic(A, b, mask), x0, max_iter=40)
     assert torch.equal(res['x'][:, mask], x0[:, mask])
     assert not torch.allclose(res['x'][:, ~mask], x0[:, ~mask])
+
+
+def test_tied_lattice_drift_is_projected_not_rejected(mol):
+    """A tetragonal endpoint whose a and b drifted apart (the energy sees their mean: a flat, tied direction) passes the
+    box test after _tie_lattice; a length below the clamp still fails (exp6cal_nov30: MACE-CSP relaxations in
+    tetragonal, trigonal and hexagonal groups lost every minimum to status 4 before the projection)."""
+    _, p, h = _case('normal', n=2, seed=5)
+    rows = _rows(mol, 76, p, h).batch_to_list()
+    x = mn._tie_lattice(rows, torch.stack([r.full_cell_parameters().reshape(-1) for r in rows]).double())
+    assert bool(mn._inside_clean_box(rows, x, 'cpu').all())
+    drift = x.clone()
+    drift[:, 0] *= 1.01
+    assert not bool(mn._inside_clean_box(rows, drift, 'cpu').any())
+    assert bool(mn._inside_clean_box(rows, mn._tie_lattice(rows, drift), 'cpu').all())
+    short = x.clone()
+    short[:, 2] = 1.0
+    assert not bool(mn._inside_clean_box(rows, mn._tie_lattice(rows, short), 'cpu').any())

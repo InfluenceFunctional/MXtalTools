@@ -923,6 +923,21 @@ def minimum_rows(rows) -> list:
     return out
 
 
+def _tie_lattice(rows, x: torch.Tensor) -> torch.Tensor:
+    """``x`` [n, d] with its cell lengths and angles projected onto each row's lattice system
+    (``enforce_crystal_system``: e.g. a tetragonal or hexagonal a and b set to their mean). The energy is evaluated on
+    the cleaned cell, so the tied directions are flat for it and a polish can drift along them; the projection changes
+    only those, not the crystal evaluated. Without it every MACE-CSP relaxation of 21 of 32 held-out molecules in the
+    tetragonal, trigonal and hexagonal Day groups ended with a != b by ~1% and failed ``_inside_clean_box`` (status 4,
+    no minimum stored; exp6cal_nov30, 2026-12-01)."""
+    from mxtaltools.common.geometry_utils import enforce_crystal_system
+    sg = torch.cat([r.sg_ind.reshape(-1)[:1] for r in rows]).long()
+    lengths, angles = enforce_crystal_system(x[:, 0:3].clone(), x[:, 3:6].clone(), sg)
+    out = x.clone()
+    out[:, 0:3], out[:, 3:6] = lengths.to(x.device, x.dtype), angles.to(x.device, x.dtype)
+    return out
+
+
 def _inside_clean_box(rows, x, device, tol: float = 1e-5):
     """[n] bool: ``clean_cell_parameters(mode='hard')`` leaves the cell lengths and angles of ``x`` [n, d] unchanged
     (the crystal StageEnergy evaluates is the one ``x`` describes)."""
@@ -1148,7 +1163,7 @@ def finish_endpoints(rows: list, library: MinimaLibrary, optim_target: str, kT: 
     todo = [i for i in range(n) if cap[i] < 0]
     if todo:
         sub0 = [rows[i] for i in todo]
-        x00 = torch.stack([r.full_cell_parameters().reshape(-1) for r in sub0]).double()
+        x00 = _tie_lattice(sub0, torch.stack([r.full_cell_parameters().reshape(-1) for r in sub0]).double())
         sub = _described(sub0, x00, device, identity_description)
         x_id = torch.stack([r.full_cell_parameters().reshape(-1) for r in sub]).double()
         rep_rows = _described(sub0, x00, device, canonicalize_aunit)
@@ -1340,7 +1355,7 @@ def finish_minima(rows: list, library: MinimaLibrary, optim_target: str, kT: flo
         # stage's own description can sit at or past the angle clamp, where StageEnergy (which cleans) is flat in
         # that coordinate, so a polish there could end on a point that is not the crystal it reports.
         sub0 = [rows[i] for i in todo]
-        x00 = torch.stack([r.full_cell_parameters().reshape(-1) for r in sub0]).double()
+        x00 = _tie_lattice(sub0, torch.stack([r.full_cell_parameters().reshape(-1) for r in sub0]).double())
         sub = _described(sub0, x00, device, identity_description)
         x0 = torch.stack([r.full_cell_parameters().reshape(-1) for r in sub]).double()
         capture = None
@@ -1389,6 +1404,7 @@ def finish_minima(rows: list, library: MinimaLibrary, optim_target: str, kT: flo
         todo, sub = [todo[j] for j in keep.tolist()], [sub[j] for j in keep.tolist()]
         res = {k: v[keep] for k, v in res.items()}
     if todo:
+        res['x'] = _tie_lattice(sub, res['x'])  # the polish may drift along tied (flat) lattice directions
         res['status'][~_inside_clean_box(sub, res['x'], device)] = 4
         both = {}
         for name, how in (('id', identity_description), ('rep', canonicalize_aunit)):
