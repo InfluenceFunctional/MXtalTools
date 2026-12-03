@@ -1,0 +1,81 @@
+device: cpu
+mol_path: /scratch/mk8347/data/crystal_datasets/conditional/pool8_nov09/mols/pool8_mols_chunk1076.pt
+dataset_path: null
+target_path: null
+out_dir: /scratch/mk8347/data/crystal_datasets/conditional/pool8x6_dec03/search/sg19
+run_name: pool8x6sg19_c1076
+target_identifier: null
+save_trajs: false
+init_sample_method: random
+init_reduced: true
+force_restart_run: false
+mol_seed: 0
+opt_seed: 1191076000000
+sampling_mode: all
+mols_to_sample: 0
+num_samples: 100
+sgs_to_search:
+- 19
+zp_to_search:
+- 1
+batch_size: 50
+grow_batch_size: false
+init_target_cp: std
+oom_ceiling: false
+minima:
+  kT: 2.4943387854
+  polish: none
+  capture_A: 0.2
+  merge_A: 0.2
+  check: false
+stream:
+  slots: 50
+  check_every: 5
+  stop_p: null
+  stop_band_kT: 5.0
+  seeds: null
+  basin_set: false
+  trajectories:
+    every: 1
+    band_kT: 15.0
+    net_A: 0.1
+  quota: null
+opt:
+- optim_target: exp6
+  enforce_reduced: false
+  compression_factor: 0.0
+  cutoff: 10
+  init_lr: 0.05
+  convergence_eps: 0.01
+  optimizer_func: rprop
+  anneal_lr: false
+  grad_norm_clip: 0.1
+  show_tqdm: false
+  max_num_steps: 350
+  target_packing_coeff: null
+  centroid_boundary: wrap
+  exp6_kwargs:
+    params: /scratch/mk8347/projects/gfn_cond/MXtalTools/configs/crystal_searches/pool8x6_dec03/tuned_v2.json
+    charges: mmff
+- optim_target: exp6
+  enforce_reduced: false
+  compression_factor: 0.0
+  cutoff: 10
+  fmax: 0.02
+  energy_noise: 0.003
+  optimizer_func: bfgs
+  show_tqdm: false
+  max_num_steps: 600
+  target_packing_coeff: null
+  centroid_boundary: wrap
+  early_stop:
+  - - 25
+    - 10.0
+  - - 50
+    - 8.0
+  - - 100
+    - 5.0
+  early_stop_kT: 2.4943387854
+  exp6_kwargs:
+    params: /scratch/mk8347/projects/gfn_cond/MXtalTools/configs/crystal_searches/pool8x6_dec03/tuned_v2.json
+    charges: mmff

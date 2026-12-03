@@ -400,12 +400,16 @@ def _basin_records(config, stages, mcfg, scfg, counts):
     key = str(stages[-1]['optim_target']).lower()
     if key in mn.MLIP_TARGETS:
         energy = dict(target=key, model_id=energy_model_id(stages[-1], config), units='kJ/mol', per='molecule')
+    elif key == 'exp6':  # crystal_exp6_energy: kJ/mol per molecule, sharp cutoff; the parameter set names the model
+        kw = dict(stages[-1].get('exp6_kwargs') or {})
+        energy = dict(target=key, model_id=f"exp6:{kw.get('params', 'fit')}:{kw.get('charges', 'mmff')}",
+                      units='kJ/mol', per='molecule', exp6_kwargs=kw)
     else:
         energy = dict(target=key, model_id=f'{key}:lj_coeff=1', units=f'raw {key}' if key != 'elj' else 'raw eLJ',
                       per='asymmetric_unit')
     energy['analyze'] = dict(cutoff=float(stages[-1].get('cutoff') or 10),
                              supercell_size=int(stages[-1].get('supercell_size', 10)), repulsion=1.0,
-                             lj_envelope_A=mcfg['lj_envelope'], std_orientation=True)
+                             lj_envelope_A=None if key == 'exp6' else mcfg['lj_envelope'], std_orientation=True)
     cfg_text = json.dumps(vars(config) if hasattr(config, '__dict__') else dict(config), sort_keys=True, default=str)
     search = dict(run=config.run_name, out_dir=str(config.out_dir), seeds=scfg['seeds'],
                   config_sha1=hashlib.sha1(cfg_text.encode()).hexdigest()[:16],

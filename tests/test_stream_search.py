@@ -748,3 +748,18 @@ def test_exp6_options_reach_every_evaluation(mol, tmp_path, monkeypatch):
     bad.opt = [dict(bad.opt[0], optim_target="exp6", exp6_kwargs=kw), dict(STAGE, optim_target="exp6")]
     with pytest.raises(ValueError):
         rs.crystal_search(bad)
+
+
+def test_exp6_band_records_name_the_parameter_set():
+    """A band or basin set of an exp6 search records kJ/mol per molecule, no LJ envelope, and the parameter set and
+    charges (model_id and exp6_kwargs), so a consumer can tell two fitted sets apart."""
+    kw = {'params': 'some/dir/tuned.json', 'charges': 'mmff'}
+    config = SimpleNamespace(run_name='r', out_dir='o')
+    mcfg = dict(lj_envelope=1.0, polish='none', merge_A=0.2, capture_A=0.2)
+    scfg = dict(seeds=None, quota=None, quota_band_kT=10.0, stop_p=None, stop_band_kT=5.0)
+    energy, _, _ = ss._basin_records(config, [dict(STAGE, optim_target='exp6', exp6_kwargs=kw)], mcfg, scfg, {})
+    assert energy['units'] == 'kJ/mol' and energy['per'] == 'molecule'
+    assert energy['model_id'] == 'exp6:some/dir/tuned.json:mmff' and energy['exp6_kwargs'] == kw
+    assert energy['analyze']['lj_envelope_A'] is None
+    elj, _, _ = ss._basin_records(config, [dict(STAGE)], mcfg, scfg, {})
+    assert elj['model_id'] == 'elj:lj_coeff=1' and elj['analyze']['lj_envelope_A'] == 1.0

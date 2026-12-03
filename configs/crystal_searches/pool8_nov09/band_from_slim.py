@@ -155,7 +155,8 @@ def main(argv=None):
             subset(traj, sel), templates, path, library=library, kT=float(slim['kT']), key=key,
             band_kT=band_kT, net_A=a.net_A, energy=slim['energy'], search=slim['search'], identity=slim['identity'],
             device=a.device, predictor=None, cutoff=float(last.get('cutoff') or 10),
-            supercell_size=int(last.get('supercell_size', 10)), energy_chunk=256, bands=bands)
+            supercell_size=int(last.get('supercell_size', 10)), energy_chunk=256, bands=bands,
+            exp6_kwargs=last.get('exp6_kwargs'))   # an exp6 search's picks are re-scored with its own parameter set
         rec = dict(rec, split=split, conditions=sum(s == split for s in cond_split), states_all=int(
             (state_split == si).sum()), states_in_window=int(sel.sum()), packing=list(a.packing), starts=a.starts,
             bands=bands, evals=int(evals), wall_s=round(time.time() - t1, 1), slim=os.path.abspath(a.slim),
