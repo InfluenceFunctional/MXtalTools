@@ -1,9 +1,26 @@
 # pool8x6_dec03
 
 The eLJ pool8 search batteries repeated under the fitted exp-6 force field, as a one-to-one drop-in for the eLJ prior
-(owner, 2026-12-03): the same 72,464 pool8 molecules (pool8_nov09's 2,899 chunk files), the same four space groups the
+(owner, 2026-12-03): the pool8 molecules (pool8_nov09's 2,899 chunk files, less the 1,039 below), the same four space groups the
 eLJ prior used (P-1 2, P2_1/c 14, P2_12_12_1 19, Pbca 61), Z' = 1, 100 random starts per molecule, streaming searches in
-the endpoint (ball) mode with every descent state recorded, CPU only. 28,985,600 starts in all.
+the endpoint (ball) mode with every descent state recorded, CPU only. 28,570,000 starts in all.
+
+## Molecules excluded
+
+1,039 of the 72,464 pool8 molecules are left out (`excluded_charges.tsv`: key, SMILES, chunk, reason, split): their MMFF
+partial charges cannot be computed from their SMILES on their stored conformer (`mxtaltools.analysis.exp6_ff.rdkit_charges`,
+census of every pool8 molecule, 2026-12-03). 645 have MMFF charges that do not sum to the molecule's net charge
+(zwitterions and carbanions such as `FC1(F)[C-]=[O+]1`, which MMFF does not type), and 394 have a SMILES that does not
+match the bond graph perceived from the geometry (strained small rings such as `C1=C2NCN12`). By split: 970 train,
+51 heldout_random, 18 heldout_scaffold. Any of them raises inside the exp-6 search and stops its whole task, and 892 of
+the 2,899 chunks hold at least one (at most 4). `filter_mols.py` writes chunk k less those molecules as
+`mols/pool8x6_mols_chunk<k>.pt` under the battery's data folder: **71,425 molecules, 28,570,000 starts**. On chunk 0 the
+unfiltered file stopped the search at `FC1(F)[C-]=[O+]1`; the filtered file (24 molecules, 4 starts each) ran through
+search, slim and band.
+
+Charges from the SMILES are what the fit used. Charges perceived from the geometry instead differ by more than 0.1 e
+on 446 molecules and fail on 1,807, so any consumer that re-scores these crystals under exp-6 must take charges from
+each molecule's SMILES.
 
 ## What differs from the eLJ batteries
 
@@ -65,6 +82,7 @@ search -> `slim_outputs.py` -> `band_from_slim.py` into `band32/sg<g>/`; `DELETE
 then one smoke job per group before the rest:
 
     cd /scratch/mk8347/projects/gfn_cond/MXtalTools/configs/crystal_searches/pool8x6_dec03
+    sbatch filter_mols.sbatch                                                  # once: the molecule files (minutes)
     for g in 2 14 19 61; do sbatch --array=0 submit_sg${g}.sbatch; done        # smoke: tasks 0-7 of each group
     for g in 2 14 19 61; do sbatch --array=1-362%100 submit_sg${g}.sbatch; done  # the rest
 

@@ -1,5 +1,5 @@
 device: cpu
-mol_path: /scratch/mk8347/data/crystal_datasets/conditional/pool8_nov09/mols/pool8_mols_chunk968.pt
+mol_path: /scratch/mk8347/data/crystal_datasets/conditional/pool8x6_dec03/mols/pool8x6_mols_chunk968.pt
 dataset_path: null
 target_path: null
 out_dir: /scratch/mk8347/data/crystal_datasets/conditional/pool8x6_dec03/search/sg2

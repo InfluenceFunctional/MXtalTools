@@ -18,6 +18,7 @@ What differs from the eLJ batteries (task_cfg asserts every other key equal to p
   * minima.check false: a new endpoint is added to the library without the Hessian check or saddle descent (on 4,987
     pool8 eLJ P-1 starts the check took 6% of evaluations and its saddle descents reached 24 low minima no other start
     reached, where the same evaluations as random starts would reach about 64).
+Molecules: pool8_nov09's chunk files less the 1,039 molecules of excluded_charges.tsv (filter_mols.py), so 71,425.
 Molecule frames and handedness are as in pool8sg_nov15 (README there): the chunk files are read unchanged, every
 start has handedness +1, and the job refuses to run unless the frame rule is the one the pool8 molecules were built
 with.
@@ -26,12 +27,14 @@ with.
 """
 import hashlib
 import math
+import sys
 import re
 from pathlib import Path
 
 import yaml
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 POOL8 = HERE.parent / 'pool8_nov09'
 BASE = HERE.parent / 'minima_stream' / 'mipcas_elj_balls.yaml'
 NAME = 'pool8x6_dec03'
@@ -42,9 +45,10 @@ GROUPS = {2: ('P-1', '03:00:00'), 14: ('P2_1/c', '03:00:00'), 19: ('P2_12_12_1',
           61: ('Pbca', '03:00:00')}
 N_CHUNKS, LAST_CHUNK_SIZE, CHUNK_SIZE = 2899, 14, 25
 CLUSTER_MXT = '/scratch/mk8347/projects/gfn_cond/MXtalTools'
-MOLS = '/scratch/mk8347/data/crystal_datasets/conditional/pool8_nov09/mols'   # pool8_nov09's molecule files, shared
 DATA = f'/scratch/mk8347/data/crystal_datasets/conditional/{NAME}'
-MOL_PATH = MOLS + '/pool8_mols_chunk{k}.pt'
+#: pool8_nov09's chunk k less the molecules of excluded_charges.tsv (filter_mols.py, run once on the cluster before the
+#: searches): molecules whose MMFF charges cannot be computed from their SMILES would raise inside the search
+MOL_PATH = DATA + '/mols/pool8x6_mols_chunk{k}.pt'
 PARAMS = 'tuned_v2.json'
 PARAMS_SHA256 = '8ce4120859f23c39c887d4d3aa22dfb838fa1e831e583aa0c28f762b29df8ea1'
 CLUSTER_PARAMS = f'{CLUSTER_MXT}/configs/crystal_searches/{NAME}/{PARAMS}'
@@ -62,6 +66,16 @@ EXP6_STAGE_KEYS = {'optim_target', 'exp6_kwargs', 'energy_noise', 'early_stop_kT
 
 def out_dir(sg):
     return f'{DATA}/search/sg{sg}'
+
+
+def chunk_sizes():
+    """Molecules per chunk after the exclusions (filter_mols.excluded)."""
+    import filter_mols
+    sizes = [CHUNK_SIZE] * (N_CHUNKS - 1) + [LAST_CHUNK_SIZE]
+    for c in filter_mols.excluded().values():
+        sizes[c] -= 1
+    assert min(sizes) > 0
+    return sizes
 
 
 def task_cfg(sg, k, *, mol_path=None, out=None, num_samples=NUM_SAMPLES, slots=SLOTS, params=CLUSTER_PARAMS):
@@ -126,7 +140,7 @@ def render(template, sg, jobs):
 
 def main():
     assert hashlib.sha256((HERE / PARAMS).read_bytes()).hexdigest() == PARAMS_SHA256, f'{PARAMS} is not the accepted set'
-    sizes = [CHUNK_SIZE] * (N_CHUNKS - 1) + [LAST_CHUNK_SIZE]
+    sizes = chunk_sizes()
     jobs = math.ceil(N_CHUNKS / TASKS_PER_JOB)
     rows = ['sg\ttask\tchunk\tmolecules\tstarts\trun_name\topt_seed\tmol_path']
     seeds, names = set(), set()
