@@ -90,3 +90,27 @@ Outputs under `/scratch/mk8347/data/crystal_datasets/conditional/pool8x6_dec03/`
 and `.log`, `band32/sg<g>/<split>/pool8x6sg<g>_c<k>_band/`. A group is done when `ls band32/sg<g>/done | wc -l` is 2899.
 The band step routes by pool8_nov09's split file (`pool8_mols.tsv`, the v1 split, as the eLJ prior); the v2 split can be
 applied afterwards by re-routing band sets by identifier (band picks are per condition).
+
+## Prior rows: greedy bottom-up net (2026-12-04)
+
+`net_from_slim.py` turns one task's `_slim.pt` into `net02/sg<g>/<run>_net.pt` (format `net_rows/1`, docstring): every
+recorded descent state in the packing window and within 10 kT of its condition's lowest minimum, thinned along each
+descent at 0.2 A, then kept in ascending energy unless within 0.2 A (FD identity metric) of a kept state of the same
+descent group (`stream_search.write_band(..., count_only=True, net_out=...)`, no crystal built, the search's own
+energies). Coarser nets (larger radius, narrower window) can be cut from these files later without the slims.
+
+*Dev box, one core, task 0 of each group (25 molecules x 100 starts, 24 after exclusions), 2026-12-04. One run each.*
+
+| space group | states | in band | rows kept | rows per molecule | wall (s) | file (MB) |
+|---|---|---|---|---|---|---|
+| 2 P-1 | 351,099 | 276,897 | 60,520 | 2,522 | 393 | 4.8 |
+| 14 P2_1/c | 350,185 | 216,202 | 41,474 | 1,728 | 92 | 3.3 |
+| 61 Pbca | 336,050 | 208,300 | 38,990 | 1,625 | 86 | 3.1 |
+
+60 rows of a local smoke file, rebuilt from their identity description on their molecule and re-scored under exp-6
+(this folder's parameters, the molecule's SMILES), matched their stored E to 2e-4 kJ/mol. Estimated for all four groups:
+about 120-180M rows per group, 9-14 GB of files per group, a few hundred core-hours.
+
+    cd /scratch/mk8347/projects/gfn_cond/MXtalTools && git pull && cd configs/crystal_searches/pool8x6_dec03 && for g in 2 14 19 61; do sbatch --export=ALL,SG=$g net.sbatch; done
+
+A group is done when `ls net02/sg<g>/*_net.pt | wc -l` is 2899.

@@ -169,6 +169,7 @@ import os
 import time
 
 import torch
+from typing import Optional
 
 from mxtaltools.common.utils import is_cuda_oom
 from mxtaltools.crystal_search.crystal_opt_utils import canonicalize_aunit, wrap_centroid
@@ -550,7 +551,7 @@ def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, ke
                net_A: float, energy: dict, search: dict, identity: dict, device='cpu', predictor=None,
                cutoff: float = 10, supercell_size: int = 10, energy_chunk: int = 256, bands=None,
                exp6_kwargs=None, energy_from_traj: bool = False, count_only: bool = False,
-               molecule_images: bool = False):
+               molecule_images: bool = False, net_out: Optional[dict] = None):
     """A band set at ``path`` (``basin_set.write_basin_set``, kind 'band') from a run's merged trajectories
     (``_merge_trajectories``' dict): the Z' = 1 states within ``band_kT`` of their condition's lowest library minimum
     (``library.f``, E/kT under the envelope), first thinned along each recorded segment (a start's stage: a state kept
@@ -571,7 +572,9 @@ def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, ke
     FD description (blind to the molecule's own symmetry) holds as a second point; column ``molecule_image`` is the
     turn's index + 1 (0 for the state itself), and the record's ``image_elj_max_diff`` is the largest |eLJ| difference
     between an image and its state (one crystal: float noise). ``count_only``: return after the net, writing nothing
-    (the record carries ``net`` and ``images``). Returns (meta or None, the record for the effort file, the
+    (the record carries ``net`` and ``images``). ``net_out`` (a dict, with ``count_only``): filled with the net's rows
+    as tensors, no crystal built: ``traj_index`` (into ``traj``), ``x`` [n, 12] and ``hand`` (identity description),
+    ``f_kT``, ``group`` (the descent's minimum id), ``condition``, ``molecule_image``. Returns (meta or None, the record for the effort file, the
     evaluations of the target spent)."""
     from mxtaltools.crystal_search import minima as mn
     from mxtaltools.crystal_search.basin_set import NoRowWritten, write_basin_set
@@ -681,6 +684,10 @@ def write_band(traj: dict, templates: dict, path: str, *, library, kT: float, ke
             rimg = torch.cat([rimg, torch.tensor(k_rows, dtype=torch.long)])
     rec['images'] = int((rimg > 0).sum())
     if count_only:
+        if net_out is not None:
+            net_out.update(traj_index=sel[ri], x=rx.float(), hand=rh.reshape(len(ri), -1)[:, 0].to(torch.int8),
+                           f_kT=traj['f_kT'][sel[ri]].float(), group=traj['minimum_id'][sel[ri]].to(torch.int32),
+                           condition=cond[sel[ri]].to(torch.int32), molecule_image=rimg.to(torch.int8))
         return None, dict(rec, net=int(len(net))), 0
     # 4. crystals for the rows only
     kept_rows = []
