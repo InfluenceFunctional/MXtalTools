@@ -178,6 +178,41 @@ def test_expand_rows_equals_expand_params_row_by_row(sg):
         assert torch.equal(out['handedness'][i], ref['handedness'])
 
 
+@pytest.mark.parametrize('sg', [2, 14, 15, 148])
+def test_reduce_p1_rows_undoes_a_scrambled_basis(crystals, sg):
+    """a P1 cell re-described in a random other basis (det +1) reduces back to the same cell and the same crystal."""
+    from mxtaltools.common.geometry_utils import batch_compute_fractional_transform, rotvec2rotmat
+    from mxtaltools.crystal_building.p1_expansion import expansion_deviation, reduce_p1_rows
+    from mxtaltools.crystal_building.zp_doubling import proper_rotvecs
+    from mxtaltools.crystal_fd.ops import cell_from_metric_tensor
+    c = crystals[sg]
+    z_a = primitive_content(_ops(c))[0]
+    p1, out = expand_crystal(c, 2 * z_a, box=5, check=False)
+    N = 2 * z_a
+    cell = torch.cat([out['lengths'], out['angles']])[None]
+    gen = torch.Generator().manual_seed(sg)
+    while True:
+        M = torch.randint(-2, 3, (3, 3), generator=gen).double()
+        if round(float(torch.linalg.det(M))) == 1:
+            break
+    t_fc = batch_compute_fractional_transform(cell[:, :3], cell[:, 3:])[0][0].double()
+    V = t_fc @ M
+    cell2 = cell_from_metric_tensor((V.T @ V)[None])
+    u = batch_compute_fractional_transform(cell2[:, :3], cell2[:, 3:])[0][0].double() @ torch.linalg.inv(V)
+    cen2 = out['centroid'] @ torch.linalg.inv(M).T
+    pose = rotvec2rotmat(out['rotvec']).double() * torch.stack([out['handedness'], torch.ones(N, dtype=torch.float64),
+                                                                 torch.ones(N, dtype=torch.float64)], 1)[:, None, :]
+    rv2, h2 = proper_rotvecs(u @ pose)
+    red = reduce_p1_rows(cell2, cen2[None], rv2[None], h2[None])
+    assert torch.allclose(red['cell'][0], cell[0], atol=1e-8)
+    back = p1.clone()
+    back.aunit_centroid = red['centroid'][0].reshape(back.aunit_centroid.shape).float()
+    back.aunit_orientation = red['rotvec'][0].reshape(back.aunit_orientation.shape).float()
+    back.aunit_handedness = red['handedness'][0].reshape(back.aunit_handedness.shape).float()
+    worst, sep = expansion_deviation(c, back, out['basis'])
+    assert worst < 1e-3 and sep > 0.1, (worst, sep)
+
+
 # ------------------------------------------------------------------ 8. count weight
 @pytest.mark.parametrize('sg, N, n', [(2, 4, 7 / 2), (14, 4, 1 / 2), (14, 8, 7 / 4), (15, 8, 7 / 4), (148, 6, 1 / 3),
                                       (19, 4, 1 / 4)])

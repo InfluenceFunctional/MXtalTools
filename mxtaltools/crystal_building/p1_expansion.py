@@ -263,6 +263,35 @@ def expand_rows(cell, centroid, rotvec, handedness, ops, n_molecules: int, box) 
     return out
 
 
+def reduce_p1_rows(cell, centroid, rotvec, handedness) -> dict:
+    """P1 boxes put in their tri_niggli reduced basis, crystal unchanged: cell [B, 6] (lengths, angles in radians),
+    centroid [B, N, 3] fractional, rotvec [B, N, 3], handedness [B, N]. A basis change N (new vectors = old vectors N,
+    det +1, crystal_fd.ops.triclinic_basis) maps a centre f to N^-1 f, wrapped into [0, 1), and a pose to U pose with
+    U = T_fc(new) (T_fc(old) N)^-1, the frame rotation of expand_params. Returns dict(cell, centroid, rotvec (canonical),
+    handedness, change [B, 3, 3] long), float64. The reduced cell of a lattice does not depend on the basis it came in
+    (tests/test_p1_expansion.py scrambles one); molecule order is kept."""
+    cell = torch.as_tensor(cell, dtype=F64).reshape(-1, 6)
+    n = cell.shape[0]
+    centroid = torch.as_tensor(centroid, dtype=F64).reshape(n, -1, 3)
+    m = centroid.shape[1]
+    rotvec = torch.as_tensor(rotvec, dtype=F64).reshape(n, m, 3)
+    handedness = torch.as_tensor(handedness, dtype=F64).reshape(n, m)
+    change, new_cell, _, _ = triclinic_basis(cell)
+    Nf = change.to(F64)
+    if bool((torch.linalg.det(Nf).round() != 1).any()):
+        raise RuntimeError('the reduced basis is not a proper change of basis')
+    t_fc = batch_compute_fractional_transform(cell[:, :3], cell[:, 3:])[0].to(F64)
+    V = t_fc @ Nf
+    u = batch_compute_fractional_transform(new_cell[:, :3], new_cell[:, 3:])[0].to(F64) @ torch.linalg.inv(V)
+    cen = torch.einsum('bij,bnj->bni', torch.linalg.inv(Nf), centroid)
+    flip = torch.ones(n, m, 3, dtype=F64)
+    flip[..., 0] = handedness
+    poses = u[:, None] @ (rotvec2rotmat(rotvec.reshape(-1, 3)).to(F64).reshape(n, m, 3, 3) * flip[:, :, None, :])
+    rv, h = proper_rotvecs(poses.reshape(-1, 3, 3))
+    return dict(cell=new_cell.to(F64), centroid=cen - torch.floor(cen), rotvec=rv.to(F64).reshape(n, m, 3),
+                handedness=h.to(F64).reshape(n, m), change=change)
+
+
 def rotation_count(ops) -> int:
     """|Rot_A|: the number of distinct proper rotation parts (det +1) among the operators ([Z, 4, 4] fractional
     affine); centring copies of a rotation count once."""
