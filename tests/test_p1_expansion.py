@@ -213,6 +213,44 @@ def test_reduce_p1_rows_undoes_a_scrambled_basis(crystals, sg):
     assert worst < 1e-3 and sep > 0.1, (worst, sep)
 
 
+def test_fast_pose_split_matches_proper_rotvecs():
+    """random rotations, half mirrored, some near pi, each perturbed by 1e-6: the Newton polar projection gives
+    proper_rotvecs' rotation vectors and hands."""
+    from mxtaltools.common.geometry_utils import rotvec2rotmat
+    from mxtaltools.crystal_building.p1_expansion import proper_rotvecs_polar
+    from mxtaltools.crystal_building.zp_doubling import proper_rotvecs
+    g = torch.Generator().manual_seed(0)
+    axis = torch.nn.functional.normalize(torch.randn(400, 3, generator=g, dtype=torch.float64), dim=1)
+    angle = torch.rand(400, 1, generator=g, dtype=torch.float64) * torch.pi
+    angle[:50] = torch.pi - 1e-4 * torch.rand(50, 1, generator=g, dtype=torch.float64)
+    R = rotvec2rotmat(axis * angle).double()
+    R[::2, :, 0] *= -1
+    R = R + 1e-6 * torch.randn(400, 3, 3, generator=g, dtype=torch.float64)
+    rv0, h0 = proper_rotvecs(R)
+    rv1, h1 = proper_rotvecs_polar(R)
+    assert torch.equal(h0, h1)
+    assert torch.allclose(rotvec2rotmat(rv0).double(), rotvec2rotmat(rv1).double(), atol=1e-9)
+
+
+@pytest.mark.parametrize('sg', [2, 14])
+def test_reduce_device_and_chunk_change_nothing(sg):
+    from mxtaltools.crystal_building.p1_expansion import expand_rows
+    data = torch.load(CSD, weights_only=False)
+    rows = [c for c in data if int(c.sg_ind) == sg and int(c.z_prime) == 1]
+    ops = _ops(rows[0])
+    rows = [c for c in rows if torch.equal(_ops(c), ops)][:6]
+    cell = torch.stack([torch.cat([c.cell_lengths.reshape(-1), c.cell_angles.reshape(-1)]) for c in rows]).double()
+    cen = torch.stack([c.aunit_centroid.reshape(-1)[:3] for c in rows]).double()
+    rv = torch.stack([c.aunit_orientation.reshape(-1)[:3] for c in rows]).double()
+    h = torch.stack([c.aunit_handedness.reshape(-1)[0] for c in rows]).double()
+    z_a = primitive_content(ops)[0]
+    box = torch.arange(len(rows)) % 7
+    a = expand_rows(cell, cen, rv, h, ops, 2 * z_a, box)
+    b = expand_rows(cell, cen, rv, h, ops, 2 * z_a, box, reduce_device='cpu', reduce_chunk=2)
+    for k in ('cell', 'centroid', 'rotvec', 'handedness', 'basis'):
+        assert torch.equal(a[k], b[k]), k
+
+
 # ------------------------------------------------------------------ 9. random P1 starts at a fixed hand composition
 def _p1_rows(c, N, hands):
     from mxtaltools.crystal_building.zp_doubling import _molecule_of

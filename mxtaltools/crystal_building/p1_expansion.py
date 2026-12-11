@@ -41,6 +41,23 @@ _DEN = 6
 _MERGE_TOL = 1e-5
 
 
+
+def proper_rotvecs_polar(poses: torch.Tensor):
+    """zp_doubling.proper_rotvecs for poses within ~1e-5 of orthogonal, with the polar projection done by three
+    Newton steps X <- (X + X^-T) / 2 instead of an SVD (several times cheaper in batches; for a deviation e the
+    error after three steps is of order e^8). Same outputs as proper_rotvecs to rounding
+    (tests/test_p1_expansion.py)."""
+    from mxtaltools.common.geometry_utils import rotmat2rotvec_stable
+    from mxtaltools.crystal_building.utils import canonicalize_rotvec
+    h = torch.sign(torch.linalg.det(poses))
+    flip = torch.ones(len(poses), 3, dtype=poses.dtype, device=poses.device)
+    flip[:, 0] = h
+    rot = poses * flip[:, None, :]
+    for _ in range(3):
+        rot = 0.5 * (rot + torch.linalg.inv(rot).transpose(1, 2))
+    return canonicalize_rotvec(rotmat2rotvec_stable(rot)), h
+
+
 def n_box_lattices(k: int) -> int:
     """a(k), the number of index-k sublattices of a 3D lattice: sum over d | k of d times the sum of the divisors of
     d."""
@@ -203,13 +220,16 @@ def _shifts_and_keep(ops: torch.Tensor, P: torch.Tensor, H: torch.Tensor):
     return shifts, _merge_mod1((cand - torch.floor(cand)).reshape(-1, 3))
 
 
-def expand_rows(cell, centroid, rotvec, handedness, ops, n_molecules: int, box) -> dict:
+def expand_rows(cell, centroid, rotvec, handedness, ops, n_molecules: int, box, reduce_device=None,
+                reduce_chunk: int = 256) -> dict:
     """expand_params for many crystals of one space group (and setting) at once: cell [B, 6] (lengths, angles in
     radians), centroid [B, 3], rotvec [B, 3], handedness [B], ops [Z, 4, 4], box [B] long (indices into
     sublattice_bases(k)). Returns dict(cell [B, 6] (the reduced box cell), centroid [B, N, 3] in [0, 1), rotvec
     [B, N, 3], handedness [B, N], basis [B, 3, 3], box [B], k, z_a, n_boxes), float64, rows and molecules in
     expand_params' order: row b equals expand_params on row b (tests/test_p1_expansion.py checks it). Raises as
-    expand_params does."""
+    expand_params does. reduce_device runs the reduced-basis search (crystal_fd.ops.triclinic_basis, most of the
+    cost) on that device in chunks of reduce_chunk rows; the result is the same integer basis change, and everything
+    else stays on the CPU."""
     cell = torch.as_tensor(cell, dtype=F64).reshape(-1, 6)
     n = cell.shape[0]
     centroid = torch.as_tensor(centroid, dtype=F64).reshape(n, -1)[:, :3]
@@ -239,7 +259,10 @@ def expand_rows(cell, centroid, rotvec, handedness, ops, n_molecules: int, box) 
         shifts, keep = _shifts_and_keep(ops, P, H)
         B0 = P @ H
         V = t_fc[rows] @ B0
-        N_red = triclinic_basis(cell_from_metric_tensor(V.transpose(1, 2) @ V))[0].to(F64)
+        G = (V.transpose(1, 2) @ V)
+        if reduce_device is not None:
+            G = G.to(reduce_device)
+        N_red = triclinic_basis(cell_from_metric_tensor(G), chunk=reduce_chunk)[0].cpu().to(F64)
         if bool((torch.linalg.det(N_red).round() != 1).any()):
             raise RuntimeError('the reduced basis is not a proper change of basis')
         B = B0 @ N_red
@@ -254,7 +277,7 @@ def expand_rows(cell, centroid, rotvec, handedness, ops, n_molecules: int, box) 
         cen = torch.einsum('rij,rnj->rni', torch.linalg.inv(B), cand)
         op_of = torch.arange(len(ops)).repeat_interleave(len(shifts))[keep]  # [N]
         poses = u[:, None] @ t_fc[rows][:, None] @ W[op_of][None] @ t_cf[rows][:, None] @ pose0[rows][:, None]
-        rv, h = proper_rotvecs(poses.reshape(-1, 3, 3))
+        rv, h = proper_rotvecs_polar(poses.reshape(-1, 3, 3))
         out['cell'][rows] = new_cell
         out['centroid'][rows] = cen - torch.floor(cen)
         out['rotvec'][rows] = rv.to(F64).reshape(len(rows), -1, 3)
@@ -287,7 +310,7 @@ def reduce_p1_rows(cell, centroid, rotvec, handedness) -> dict:
     flip = torch.ones(n, m, 3, dtype=F64)
     flip[..., 0] = handedness
     poses = u[:, None] @ (rotvec2rotmat(rotvec.reshape(-1, 3)).to(F64).reshape(n, m, 3, 3) * flip[:, :, None, :])
-    rv, h = proper_rotvecs(poses.reshape(-1, 3, 3))
+    rv, h = proper_rotvecs_polar(poses.reshape(-1, 3, 3))
     return dict(cell=new_cell.to(F64), centroid=cen - torch.floor(cen), rotvec=rv.to(F64).reshape(n, m, 3),
                 handedness=h.to(F64).reshape(n, m), change=change)
 
