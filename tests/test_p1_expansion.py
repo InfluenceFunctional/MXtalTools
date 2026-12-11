@@ -249,6 +249,11 @@ def test_reduce_device_and_chunk_change_nothing(sg):
     b = expand_rows(cell, cen, rv, h, ops, 2 * z_a, box, reduce_device='cpu', reduce_chunk=2)
     for k in ('cell', 'centroid', 'rotvec', 'handedness', 'basis'):
         assert torch.equal(a[k], b[k]), k
+    from mxtaltools.crystal_building.p1_expansion import reduce_p1_rows
+    r1 = reduce_p1_rows(a['cell'], a['centroid'], a['rotvec'], a['handedness'])
+    r2 = reduce_p1_rows(a['cell'], a['centroid'], a['rotvec'], a['handedness'], reduce_device='cpu', reduce_chunk=2)
+    for k in ('cell', 'centroid', 'rotvec', 'handedness', 'change'):
+        assert torch.equal(r1[k], r2[k]), k
 
 
 # ------------------------------------------------------------------ 9. random P1 starts at a fixed hand composition

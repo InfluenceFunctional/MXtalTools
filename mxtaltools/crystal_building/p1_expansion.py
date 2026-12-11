@@ -286,20 +286,23 @@ def expand_rows(cell, centroid, rotvec, handedness, ops, n_molecules: int, box, 
     return out
 
 
-def reduce_p1_rows(cell, centroid, rotvec, handedness) -> dict:
+def reduce_p1_rows(cell, centroid, rotvec, handedness, reduce_device=None, reduce_chunk: int = 256) -> dict:
     """P1 boxes put in their tri_niggli reduced basis, crystal unchanged: cell [B, 6] (lengths, angles in radians),
     centroid [B, N, 3] fractional, rotvec [B, N, 3], handedness [B, N]. A basis change N (new vectors = old vectors N,
     det +1, crystal_fd.ops.triclinic_basis) maps a centre f to N^-1 f, wrapped into [0, 1), and a pose to U pose with
     U = T_fc(new) (T_fc(old) N)^-1, the frame rotation of expand_params. Returns dict(cell, centroid, rotvec (canonical),
     handedness, change [B, 3, 3] long), float64. The reduced cell of a lattice does not depend on the basis it came in
-    (tests/test_p1_expansion.py scrambles one); molecule order is kept."""
+    (tests/test_p1_expansion.py scrambles one); molecule order is kept. reduce_device / reduce_chunk run the
+    reduced-basis search there, as in expand_rows."""
     cell = torch.as_tensor(cell, dtype=F64).reshape(-1, 6)
     n = cell.shape[0]
     centroid = torch.as_tensor(centroid, dtype=F64).reshape(n, -1, 3)
     m = centroid.shape[1]
     rotvec = torch.as_tensor(rotvec, dtype=F64).reshape(n, m, 3)
     handedness = torch.as_tensor(handedness, dtype=F64).reshape(n, m)
-    change, new_cell, _, _ = triclinic_basis(cell)
+    change, new_cell, _, _ = triclinic_basis(cell if reduce_device is None else cell.to(reduce_device),
+                                             chunk=reduce_chunk)
+    change, new_cell = change.cpu(), new_cell.cpu()
     Nf = change.to(F64)
     if bool((torch.linalg.det(Nf).round() != 1).any()):
         raise RuntimeError('the reduced basis is not a proper change of basis')
