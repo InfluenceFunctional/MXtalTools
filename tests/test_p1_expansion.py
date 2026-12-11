@@ -1,0 +1,163 @@
+"""
+crystal_building/p1_expansion.py: a Z'=1 crystal re-described as a P1 crystal of N molecules.
+
+1. Box lattices: sublattice_bases(k) lists every index-k sublattice of Z^3 once: a(k) = 1, 7, 13, 35, 155 for
+   k = 1, 2, 3, 4, 8 (checked against the set of lattice points mod k).
+2. Primitive cells: centring is read from the space-group operators, so Z_A (molecules per primitive cell) is 2 for
+   P-1, 4 for P2_1/c and C2/c, 6 for R-3 (hexagonal setting, 18 operators); a box size that is not a multiple of Z_A
+   is refused, and so is a Z' > 1 parent.
+3. Geometry: for crystals of nine space groups (triclinic to rhombohedral, centred, non-centrosymmetric, a
+   non-standard setting among them) and every box lattice at k = 1 and 2 (three random ones at k = 4), every atom of
+   the P1 unit cell lies on an atom of the parent crystal and no two coincide modulo the box: the P1 cell is the
+   parent crystal, atom for atom.
+4. The a(2) = 7 doubled boxes of a P-1 crystal reduce to 7 different cells, each of twice the primitive volume.
+5. Energy: the eLJ energy per molecule of each P1 re-description equals the parent's.
+6. A box drawn at random is reproducible with a seeded generator and covers every box lattice.
+
+CPU only.
+"""
+from pathlib import Path
+
+import pytest
+import torch
+
+from mxtaltools.crystal_building.p1_expansion import (expand_crystal, n_box_lattices, primitive_content,
+                                                      sublattice_bases)
+from mxtaltools.dataset_utils.utils import collate_data_list
+
+CSD = Path(__file__).resolve().parent / 'datasets' / 'mini_new_csd.pt'
+DROP = ['mace', 'mace_pot', 'mace_gas_pot', 'elj', 'lj', 'reduction_en', 'rdf', 'fingerprint', 'rdf_bins']
+#: one Z'=1 crystal of each: P-1, P2_1, Cc, P2_1/c, C2/c, P2_1 2_1 2_1, Pbca, P3_1, R-3
+SPACE_GROUPS = (2, 4, 9, 14, 15, 19, 61, 145, 148)
+
+
+def _strip(c):
+    c = c.clone()
+    for k in DROP:
+        if k in c.keys():
+            delattr(c, k)
+    return c
+
+
+@pytest.fixture(scope='module')
+def crystals():
+    if not CSD.exists():
+        pytest.skip(f'{CSD} not present')
+    torch.set_num_threads(2)
+    data = torch.load(CSD, weights_only=False)
+    out = {}
+    for c in data:
+        sg = int(c.sg_ind)
+        if sg in SPACE_GROUPS and int(c.z_prime) == 1 and sg not in out:
+            out[sg] = _strip(c)
+    return out
+
+
+def _ops(c):
+    return c.symmetry_operators.reshape(-1, 4, 4)
+
+
+# ------------------------------------------------------------------ 1. box lattices
+@pytest.mark.parametrize('k, a', [(1, 1), (2, 7), (3, 13), (4, 35), (8, 155)])
+def test_every_sublattice_once(k, a):
+    H = sublattice_bases(k)
+    assert len(H) == a == n_box_lattices(k)
+    assert all(round(float(torch.linalg.det(h.double()))) == k for h in H)
+    keys = set()
+    for h in H:  # the lattice's points mod k: kZ^3 lies in every index-k sublattice
+        pts = {tuple(int(x) % k for x in h @ torch.tensor(n)) for n in torch.cartesian_prod(*[torch.arange(k)] * 3).tolist()}
+        keys.add(frozenset(pts))
+    assert len(keys) == a
+
+
+# ------------------------------------------------------------------ 2. primitive content, refusals
+@pytest.mark.parametrize('sg, z_a', [(2, 2), (14, 4), (15, 4), (61, 8), (148, 6)])
+def test_molecules_per_primitive_cell(crystals, sg, z_a):
+    assert primitive_content(_ops(crystals[sg]))[0] == z_a
+
+
+def test_refusals(crystals):
+    with pytest.raises(ValueError):
+        expand_crystal(crystals[14], 6)  # not a multiple of Z_A = 4
+    data = torch.load(CSD, weights_only=False)
+    zp2 = next(c for c in data if int(c.z_prime) == 2)
+    with pytest.raises(ValueError):
+        expand_crystal(_strip(zp2), 8)
+
+
+# ------------------------------------------------------------------ 3. geometry, atom for atom
+def _cases():
+    for sg in SPACE_GROUPS:
+        for k in (1, 2):
+            for box in range(n_box_lattices(k)):
+                yield pytest.param(sg, k, box, id=f'sg{sg}-k{k}-box{box}')
+        for box in (0, 17, 34):
+            yield pytest.param(sg, 4, box, id=f'sg{sg}-k4-box{box}')
+
+
+@pytest.mark.parametrize('sg, k, box', list(_cases()))
+def test_p1_cell_is_the_parent_atom_for_atom(crystals, sg, k, box):
+    c = crystals[sg]
+    z_a = primitive_content(_ops(c))[0]
+    p1, out = expand_crystal(c, k * z_a, box=box, check=True, tol=1e-3)  # check raises on any mismatch
+    assert int(p1.sg_ind) == 1 and int(p1.z_prime) == k * z_a
+    assert out['deviation'] < 1e-3 and out['min_separation'] > 0.1
+    v_parent = float(torch.linalg.det(c.T_fc.reshape(3, 3).double()))
+    v_p1 = float(torch.linalg.det(p1.T_fc.reshape(3, 3).double()))
+    assert abs(v_p1 - v_parent * k * z_a / len(_ops(c))) < 1e-3 * v_p1
+
+
+@pytest.mark.parametrize('corrupt', ['centroid', 'rotvec', 'cell'])
+def test_the_check_catches_a_wrong_p1_cell(crystals, corrupt):
+    """negative control: one molecule moved 0.05 of the cell, one molecule turned 0.2 rad, or the cell stretched 1%
+    (rigid molecules at unchanged fractional centres: about 0.06 A off). Each lands at least 10x the default tol."""
+    from mxtaltools.crystal_building.p1_expansion import expansion_deviation
+    c = crystals[14]
+    p1, out = expand_crystal(c, 8, box=3, check=False)
+    bad = p1.clone()
+    if corrupt == 'centroid':
+        cen = bad.aunit_centroid.clone().reshape(-1)
+        cen[3] += 0.05
+        bad.aunit_centroid = cen.reshape(bad.aunit_centroid.shape)
+    elif corrupt == 'rotvec':
+        rv = bad.aunit_orientation.clone().reshape(-1)
+        rv[3] += 0.2
+        bad.aunit_orientation = rv.reshape(bad.aunit_orientation.shape)
+    else:
+        bad.cell_lengths = bad.cell_lengths * 1.01
+        bad.box_analysis()
+    worst, sep = expansion_deviation(c, bad, out['basis'])
+    assert worst > 1e-2 or sep < 0.1, (worst, sep)
+
+
+# ------------------------------------------------------------------ 4. distinct boxes
+def test_seven_distinct_doubled_boxes_of_a_p_1_crystal(crystals):
+    c = crystals[2]
+    cells = torch.stack([torch.cat([o['lengths'], o['angles']])
+                         for o in (expand_crystal(c, 4, box=b, check=False)[1] for b in range(7))])
+    d = torch.cdist(cells, cells) + torch.eye(7) * 1e9
+    assert float(d.min()) > 1e-2, cells
+
+
+# ------------------------------------------------------------------ 5. energy per molecule
+@pytest.mark.parametrize('sg', [2, 14, 15, 148])
+def test_energy_per_molecule_equals_the_parents(crystals, sg):
+    c = crystals[sg]
+    z_a = primitive_content(_ops(c))[0]
+    k = 2
+    p1s = [expand_crystal(c, k * z_a, box=b, check=False)[0] for b in range(n_box_lattices(k))]
+    with torch.no_grad():
+        e0 = c.clone()
+        e_parent = float(collate_data_list([e0]).analyze(['elj'], cutoff=10.0)['elj'][0])
+        e_p1 = collate_data_list([p.clone() for p in p1s], max_z_prime=k * z_a).analyze(['elj'], cutoff=10.0)['elj']
+    e_p1 = e_p1.double() / (k * z_a)
+    assert torch.allclose(e_p1, torch.full_like(e_p1, e_parent), rtol=1e-3, atol=1e-2), (e_parent, e_p1)
+
+
+# ------------------------------------------------------------------ 6. random box
+def test_random_box_is_seeded_and_covers_every_lattice(crystals):
+    c = crystals[2]
+    g1, g2 = torch.Generator().manual_seed(7), torch.Generator().manual_seed(7)
+    a = [expand_crystal(c, 4, generator=g1, check=False)[1]['box'] for _ in range(60)]
+    b = [expand_crystal(c, 4, generator=g2, check=False)[1]['box'] for _ in range(60)]
+    assert a == b and set(a) == set(range(7))
