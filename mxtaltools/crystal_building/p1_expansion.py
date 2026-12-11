@@ -19,12 +19,17 @@ MolCrystalOps._transform_aunit_params does; the new cell's frame is reached by U
 vectors in the parent's frame); proper_rotvecs splits each pose into a canonical rotvec and a handedness.
 
 Molecules come out in a fixed order (operator, then translation); nothing here pins or shuffles them.
+
+expand_rows does the same for many crystals of one space group and setting at once (a loader's path; no
+MolCrystalData is built). count_weight is the crystal's weight n_A = a(k) / (k |Rot_A|) in an N-molecule box, with
+|Rot_A| the proper rotations of its point group (rotation_count); box_symmetry reads k, the space group and the same
+weight off a P1 crystal's atoms with spglib, which also covers P1 crystals that were never expanded (search minima).
 """
 from typing import Optional
 
 import torch
 
-from mxtaltools.common.geometry_utils import rotvec2rotmat
+from mxtaltools.common.geometry_utils import batch_compute_fractional_transform, rotvec2rotmat
 from mxtaltools.constants.space_group_info import SYM_OPS
 from mxtaltools.crystal_building.zp_doubling import _molecule_of, _t_fc, _unit_cell_frac, proper_rotvecs
 from mxtaltools.crystal_fd.ops import cell_from_metric_tensor, triclinic_basis
@@ -181,6 +186,128 @@ def expand_params(lengths, angles, centroid, rotvec, handedness: float, ops, n_m
     rv, h = proper_rotvecs(poses)
     return dict(lengths=new_lengths, angles=new_angles, centroid=cen, rotvec=rv.to(F64), handedness=h.to(F64),
                 basis=B, sublattice=H, box=box, k=k, z_a=z_a, n_centring=c, n_boxes=len(H_all))
+
+
+def _shifts_and_keep(ops: torch.Tensor, P: torch.Tensor, H: torch.Tensor):
+    """(shifts [k, 3], keep [N] long): the primitive translations expand_params adds to each operator image, and the
+    indices (operator-major, then translation) of the candidates it keeps. Two candidates coincide modulo the box
+    exactly when their operators share the rotation part and their translations differ by a box vector, whatever the
+    centre, so for a molecule in general position the kept set depends only on the operators and the box lattice; it
+    is read here at one fixed, generic centre."""
+    W, w = ops[:, :3, :3], ops[:, :3, 3]
+    diag = [int(H[i, i]) for i in range(3)]
+    reps = torch.cartesian_prod(*[torch.arange(n, dtype=F64) for n in diag]).reshape(-1, 3)
+    shifts = reps @ P.T
+    generic = torch.tensor([0.1234567, 0.3571113, 0.6789012], dtype=F64)
+    cand = ((W @ generic + w)[:, None] + shifts[None]) @ torch.linalg.inv(P @ H.to(F64)).T
+    return shifts, _merge_mod1((cand - torch.floor(cand)).reshape(-1, 3))
+
+
+def expand_rows(cell, centroid, rotvec, handedness, ops, n_molecules: int, box) -> dict:
+    """expand_params for many crystals of one space group (and setting) at once: cell [B, 6] (lengths, angles in
+    radians), centroid [B, 3], rotvec [B, 3], handedness [B], ops [Z, 4, 4], box [B] long (indices into
+    sublattice_bases(k)). Returns dict(cell [B, 6] (the reduced box cell), centroid [B, N, 3] in [0, 1), rotvec
+    [B, N, 3], handedness [B, N], basis [B, 3, 3], box [B], k, z_a, n_boxes), float64, rows and molecules in
+    expand_params' order: row b equals expand_params on row b (tests/test_p1_expansion.py checks it). Raises as
+    expand_params does."""
+    cell = torch.as_tensor(cell, dtype=F64).reshape(-1, 6)
+    n = cell.shape[0]
+    centroid = torch.as_tensor(centroid, dtype=F64).reshape(n, -1)[:, :3]
+    rotvec = torch.as_tensor(rotvec, dtype=F64).reshape(n, -1)[:, :3]
+    handedness = torch.as_tensor(handedness, dtype=F64).reshape(n)
+    box = torch.as_tensor(box, dtype=torch.long).reshape(n)
+    ops = torch.as_tensor(ops, dtype=F64).reshape(-1, 4, 4)
+    z_a, c, P = primitive_content(ops)
+    if n_molecules < 1 or n_molecules % z_a:
+        raise ValueError(f'a box of {n_molecules} molecules does not hold whole primitive cells of {z_a} molecules')
+    k = n_molecules // z_a
+    H_all = sublattice_bases(k)
+    if n and not (0 <= int(box.min()) and int(box.max()) < len(H_all)):
+        raise ValueError(f'box indices must lie in [0, {len(H_all)}) for index-{k} box lattices')
+    W, w = ops[:, :3, :3], ops[:, :3, 3]
+    t_fc = batch_compute_fractional_transform(cell[:, :3], cell[:, 3:])[0].to(F64)
+    t_cf = torch.linalg.inv(t_fc)
+    out = dict(cell=torch.zeros(n, 6, dtype=F64), centroid=torch.zeros(n, n_molecules, 3, dtype=F64),
+               rotvec=torch.zeros(n, n_molecules, 3, dtype=F64), handedness=torch.zeros(n, n_molecules, dtype=F64),
+               basis=torch.zeros(n, 3, 3, dtype=F64), box=box.clone(), k=k, z_a=z_a, n_boxes=len(H_all))
+    flip = torch.ones(n, 3, dtype=F64)
+    flip[:, 0] = handedness
+    pose0 = rotvec2rotmat(rotvec).to(F64) * flip[:, None, :]  # R diag(h, 1, 1)
+    for b in torch.unique(box).tolist():
+        rows = torch.nonzero(box == b).flatten()
+        H = H_all[b].to(F64)
+        shifts, keep = _shifts_and_keep(ops, P, H)
+        B0 = P @ H
+        V = t_fc[rows] @ B0
+        N_red = triclinic_basis(cell_from_metric_tensor(V.transpose(1, 2) @ V))[0].to(F64)
+        if bool((torch.linalg.det(N_red).round() != 1).any()):
+            raise RuntimeError('the reduced basis is not a proper change of basis')
+        B = B0 @ N_red
+        V = t_fc[rows] @ B
+        new_cell = cell_from_metric_tensor(V.transpose(1, 2) @ V)
+        u = batch_compute_fractional_transform(new_cell[:, :3], new_cell[:, 3:])[0].to(F64) @ torch.linalg.inv(V)
+        eye = torch.eye(3, dtype=F64).expand(len(rows), 3, 3)
+        if not (torch.allclose(u @ u.transpose(1, 2), eye, atol=1e-6) and bool((torch.linalg.det(u) > 0).all())):
+            raise RuntimeError('a box cell is not a proper rotation of its parent lattice')
+        images = torch.einsum('zij,rj->rzi', W, centroid[rows]) + w  # [r, Z, 3]
+        cand = (images[:, :, None] + shifts[None, None]).reshape(len(rows), -1, 3)[:, keep]  # [r, N, 3]
+        cen = torch.einsum('rij,rnj->rni', torch.linalg.inv(B), cand)
+        op_of = torch.arange(len(ops)).repeat_interleave(len(shifts))[keep]  # [N]
+        poses = u[:, None] @ t_fc[rows][:, None] @ W[op_of][None] @ t_cf[rows][:, None] @ pose0[rows][:, None]
+        rv, h = proper_rotvecs(poses.reshape(-1, 3, 3))
+        out['cell'][rows] = new_cell
+        out['centroid'][rows] = cen - torch.floor(cen)
+        out['rotvec'][rows] = rv.to(F64).reshape(len(rows), -1, 3)
+        out['handedness'][rows] = h.to(F64).reshape(len(rows), -1)
+        out['basis'][rows] = B
+    return out
+
+
+def rotation_count(ops) -> int:
+    """|Rot_A|: the number of distinct proper rotation parts (det +1) among the operators ([Z, 4, 4] fractional
+    affine); centring copies of a rotation count once."""
+    W = torch.as_tensor(ops, dtype=F64).reshape(-1, 4, 4)[:, :3, :3]
+    proper = W[torch.linalg.det(W) > 0]
+    return len(torch.unique(torch.round(proper).long().reshape(-1, 9), dim=0))
+
+
+def count_weight(ops, n_molecules: int) -> float:
+    """n_A = a(k) / (k |Rot_A|): the weight of the crystal's copies in an n_molecules-molecule P1 box (k = n_molecules
+    / Z_A), the term ln n_A subtracted when box probabilities are turned into per-molecule free energies of the
+    infinite crystal. Raises ValueError when n_molecules is not a multiple of Z_A."""
+    z_a = primitive_content(ops)[0]
+    if n_molecules < 1 or n_molecules % z_a:
+        raise ValueError(f'a box of {n_molecules} molecules does not hold whole primitive cells of {z_a} molecules')
+    k = n_molecules // z_a
+    return n_box_lattices(k) / (k * rotation_count(ops))
+
+
+def box_symmetry(crystal, symprec: float = 1e-3) -> dict:
+    """spglib's reading of a P1 crystal (a single MolCrystalData, sg 1): dict(sg, k, rotations, rotations_in_box,
+    z_a, count_weight). sg is the space group spglib finds; k the number of the crystal's lattice translations inside
+    the box (spglib's pure translations); rotations = |Rot_A|, the proper rotations of sg's point group; z_a = Z' / k;
+    count_weight = a(k) / (k |Rot_A|). rotations_in_box counts only the rotations that map this box's lattice onto
+    itself, all that spglib can express on the box's own basis: a rotation that maps the box lattice onto another of
+    the a(k) does not appear, which is why the weight takes |Rot_A| from the space group. The unit cell is built as
+    the energy routes build it (mol2ucell, std_orientation=True). For an expanded crystal the weight agrees with
+    count_weight of the parent's operators (tests/test_p1_expansion.py)."""
+    import spglib
+    f, z, t_fc = _unit_cell_frac(crystal)
+    lattice = t_fc.T.numpy()  # spglib: lattice vectors as rows
+    data = spglib.get_symmetry_dataset((lattice, f.numpy(), z.numpy()), symprec=symprec)
+    if data is None:
+        raise RuntimeError('spglib found no symmetry dataset')
+    rot = torch.as_tensor(data.rotations if hasattr(data, 'rotations') else data['rotations']).long()
+    sg = int(data.number if hasattr(data, 'number') else data['number'])
+    k = int(((rot - torch.eye(3, dtype=torch.long)).abs().reshape(len(rot), -1).sum(1) == 0).sum())
+    det = torch.linalg.det(rot.double())
+    in_box = len(torch.unique(rot[det > 0].reshape(-1, 9), dim=0))
+    n_rot = rotation_count(SYM_OPS[sg])
+    if n_rot % in_box:
+        raise RuntimeError(f'{in_box} rotations in the box do not divide the {n_rot} of space group {sg}')
+    zp = int(crystal.z_prime)
+    return dict(sg=sg, k=k, rotations=n_rot, rotations_in_box=in_box, z_a=zp // k,
+                count_weight=n_box_lattices(k) / (k * n_rot))
 
 
 def expansion_deviation(parent, expanded, basis: torch.Tensor) -> tuple:

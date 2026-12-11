@@ -54,7 +54,7 @@ def crystals():
 
 
 def _ops(c):
-    return c.symmetry_operators.reshape(-1, 4, 4)
+    return torch.as_tensor(c.symmetry_operators).reshape(-1, 4, 4)
 
 
 # ------------------------------------------------------------------ 1. box lattices
@@ -152,6 +152,53 @@ def test_energy_per_molecule_equals_the_parents(crystals, sg):
         e_p1 = collate_data_list([p.clone() for p in p1s], max_z_prime=k * z_a).analyze(['elj'], cutoff=10.0)['elj']
     e_p1 = e_p1.double() / (k * z_a)
     assert torch.allclose(e_p1, torch.full_like(e_p1, e_parent), rtol=1e-3, atol=1e-2), (e_parent, e_p1)
+
+
+# ------------------------------------------------------------------ 7. many rows at once
+@pytest.mark.parametrize('sg', [2, 14, 15, 19])
+def test_expand_rows_equals_expand_params_row_by_row(sg):
+    from mxtaltools.crystal_building.p1_expansion import expand_params, expand_rows
+    data = torch.load(CSD, weights_only=False)
+    rows = [c for c in data if int(c.sg_ind) == sg and int(c.z_prime) == 1]
+    ops = _ops(rows[0])
+    rows = [c for c in rows if torch.equal(_ops(c), ops)][:6]
+    z_a = primitive_content(ops)[0]
+    N = 2 * z_a
+    box = torch.arange(len(rows)) % 7
+    cell = torch.stack([torch.cat([c.cell_lengths.reshape(-1), c.cell_angles.reshape(-1)]) for c in rows]).double()
+    cen = torch.stack([c.aunit_centroid.reshape(-1)[:3] for c in rows]).double()
+    rv = torch.stack([c.aunit_orientation.reshape(-1)[:3] for c in rows]).double()
+    h = torch.stack([c.aunit_handedness.reshape(-1)[0] for c in rows]).double()
+    out = expand_rows(cell, cen, rv, h, ops, N, box)
+    for i in range(len(rows)):
+        ref = expand_params(cell[i, :3], cell[i, 3:], cen[i], rv[i], float(h[i]), ops, N, int(box[i]))
+        assert torch.allclose(out['cell'][i], torch.cat([ref['lengths'], ref['angles']]), atol=1e-10)
+        assert torch.allclose(out['centroid'][i], ref['centroid'], atol=1e-10)
+        assert torch.allclose(out['rotvec'][i], ref['rotvec'], atol=1e-8)
+        assert torch.equal(out['handedness'][i], ref['handedness'])
+
+
+# ------------------------------------------------------------------ 8. count weight
+@pytest.mark.parametrize('sg, N, n', [(2, 4, 7 / 2), (14, 4, 1 / 2), (14, 8, 7 / 4), (15, 8, 7 / 4), (148, 6, 1 / 3),
+                                      (19, 4, 1 / 4)])
+def test_count_weight(crystals, sg, N, n):
+    from mxtaltools.crystal_building.p1_expansion import count_weight
+    assert count_weight(_ops(crystals[sg]), N) == pytest.approx(n)
+
+
+@pytest.mark.parametrize('sg', SPACE_GROUPS)
+def test_spglib_reads_the_same_count_weight_off_the_p1_box(crystals, sg):
+    """independent check of the counting: spglib finds the crystal's k translations and rotations inside the box."""
+    from mxtaltools.crystal_building.p1_expansion import box_symmetry, count_weight
+    c = crystals[sg]
+    ops = _ops(c)
+    z_a = primitive_content(ops)[0]
+    p1, _ = expand_crystal(c, 2 * z_a, box=3, check=False)
+    got = box_symmetry(p1)
+    assert got['k'] == 2 and got['z_a'] == z_a, got
+    assert got['count_weight'] == pytest.approx(count_weight(ops, 2 * z_a)), got
+    if sg == 148:  # box 3's lattice is not kept by the 3-fold: spglib sees 1 of the 3 rotations on the box's basis
+        assert (got['rotations'], got['rotations_in_box']) == (3, 1), got
 
 
 # ------------------------------------------------------------------ 6. random box
