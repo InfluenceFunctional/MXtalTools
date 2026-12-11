@@ -770,14 +770,18 @@ class MolCrystalOps:
     def sample_random_crystal_parameters(self,
                                          target_packing_coeff: Optional = None,
                                          seed: Optional[int] = None,
-                                         cleaning_mode: Optional[str] = 'hard'
+                                         cleaning_mode: Optional[str] = 'hard',
+                                         keep_handedness: bool = False,
                                          ):
         """Resample all cell parameters of ``self`` in place.
 
         Samples cell angles, then cell lengths, aunit orientations and aunit
         centroids; resamples ``aunit_handedness`` only if any ``z_prime > 1``
-        (otherwise the existing handedness is kept); then calls
-        ``clean_cell_parameters(mode=cleaning_mode)`` and ``box_analysis``.
+        and ``keep_handedness`` is False (otherwise the existing handedness is
+        kept: a P1 box of a fixed hand composition sets its hands and passes
+        True); then calls ``clean_cell_parameters(mode=cleaning_mode)`` and
+        ``box_analysis``. The draws before the handedness are the same either
+        way (tests/test_p1_expansion.py).
 
         Parameters
         ----------
@@ -794,7 +798,7 @@ class MolCrystalOps:
         self.sample_random_cell_lengths(target_packing_coeff)
         self.sample_random_aunit_orientations()
         self.sample_random_aunit_centroids()
-        if torch.any(self.z_prime > 1):
+        if torch.any(self.z_prime > 1) and not keep_handedness:
             self.sample_random_aunit_handedness()
         self.clean_cell_parameters(mode=cleaning_mode)
         self.box_analysis()
@@ -804,6 +808,7 @@ class MolCrystalOps:
                                                  seed: Optional[int] = None,
                                                  oversample: int = 32,
                                                  max_rounds: int = 1000,
+                                                 keep_handedness: bool = False,
                                                  ):
         """
         Sample random crystal parameters whose box has zero cell-reduction penalty, in place.
@@ -816,8 +821,8 @@ class MolCrystalOps:
         loop, which redrew the whole batch until every row had kept one (on MIPCAS sg 2 about 0.5% of draws are
         accepted; 1,000 starts took 6.2 s that way and 0.17 s this way on a CPU, 2026-10-28). Then assigns the kept
         ``cell_lengths`` and ``cell_angles`` (crystal system re-enforced), samples aunit orientations and centroids,
-        resamples ``aunit_handedness`` if any ``z_prime > 1``, and calls ``box_analysis``. ``clean_cell_parameters``
-        is not called.
+        resamples ``aunit_handedness`` if any ``z_prime > 1`` and ``keep_handedness`` is False, and calls
+        ``box_analysis``. ``clean_cell_parameters`` is not called.
 
         Parameters
         ----------
@@ -829,6 +834,9 @@ class MolCrystalOps:
             Candidates per row and round.
         max_rounds : int
             Rounds before a row still without a zero-penalty box raises.
+        keep_handedness : bool
+            Keep ``aunit_handedness`` as set (a P1 box of a fixed hand composition); the draws before it are the same
+            either way.
 
         Raises
         ------
@@ -878,7 +886,7 @@ class MolCrystalOps:
         )
         self.sample_random_aunit_orientations()
         self.sample_random_aunit_centroids()
-        if torch.any(self.z_prime > 1):
+        if torch.any(self.z_prime > 1) and not keep_handedness:  # True keeps a fixed hand composition (P1 boxes)
             self.sample_random_aunit_handedness()
         # enforce agreement with crystal system
         # other cell parameters are valid by explicit construction

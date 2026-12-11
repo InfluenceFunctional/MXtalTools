@@ -292,6 +292,34 @@ def reduce_p1_rows(cell, centroid, rotvec, handedness) -> dict:
                 handedness=h.to(F64).reshape(n, m), change=change)
 
 
+def random_p1_batch(molecule, n_molecules: int, n_plus: int, n_rows: int, reduced: bool = True,
+                    target_packing_coeff=None, seed: Optional[int] = None):
+    """Collated MolCrystalData of n_rows random P1 boxes (sg 1, Z' = n_molecules), each n_molecules copies of
+    `molecule` (a MolData), the first n_plus at hand +1 and the rest -1: random starts for a P1 search at a fixed hand
+    composition. Cells, centres and orientations come from MolCrystalOps.sample_random_reduced_crystal_parameters
+    (reduced=True) or sample_random_crystal_parameters, both with keep_handedness=True; `seed` is forwarded (it
+    reseeds the global torch RNG). Hands are a property of the MXtalTools default frame (std_orientation True)."""
+    from mxtaltools.dataset_utils.data_classes import MolCrystalData
+    from mxtaltools.dataset_utils.utils import collate_data_list
+    N = int(n_molecules)
+    if not 0 <= n_plus <= N:
+        raise ValueError(f'n_plus must lie in [0, {N}], got {n_plus}')
+    hands = torch.ones(N)
+    hands[n_plus:] = -1
+    rows = [MolCrystalData(molecule=[molecule.clone() for _ in range(N)] if N > 1 else molecule.clone(), sg_ind=1,
+                           z_prime=torch.tensor([N]), max_z_prime=N,
+                           cell_lengths=torch.full((3,), 10.0), cell_angles=torch.full((3,), torch.pi / 2),
+                           aunit_centroid=torch.full((3 * N,), 0.5), aunit_orientation=torch.full((3 * N,), 0.1),
+                           aunit_handedness=hands.clone(), do_box_analysis=True)
+            for _ in range(n_rows)]
+    b = collate_data_list(rows, max_z_prime=N)
+    if reduced:
+        b.sample_random_reduced_crystal_parameters(target_packing_coeff, seed=seed, keep_handedness=True)
+    else:
+        b.sample_random_crystal_parameters(target_packing_coeff, seed=seed, keep_handedness=True)
+    return b
+
+
 def rotation_count(ops) -> int:
     """|Rot_A|: the number of distinct proper rotation parts (det +1) among the operators ([Z, 4, 4] fractional
     affine); centring copies of a rotation count once."""

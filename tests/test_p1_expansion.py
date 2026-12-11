@@ -213,6 +213,44 @@ def test_reduce_p1_rows_undoes_a_scrambled_basis(crystals, sg):
     assert worst < 1e-3 and sep > 0.1, (worst, sep)
 
 
+# ------------------------------------------------------------------ 9. random P1 starts at a fixed hand composition
+def _p1_rows(c, N, hands):
+    from mxtaltools.crystal_building.zp_doubling import _molecule_of
+    from mxtaltools.dataset_utils.data_classes import MolCrystalData
+    mol = _molecule_of(c)
+    rows = [MolCrystalData(molecule=[mol.clone() for _ in range(N)], sg_ind=1, z_prime=torch.tensor([N]), max_z_prime=N,
+                           cell_lengths=torch.full((3,), 10.0), cell_angles=torch.full((3,), torch.pi / 2),
+                           aunit_centroid=torch.full((3 * N,), 0.5), aunit_orientation=torch.full((3 * N,), 0.1),
+                           aunit_handedness=hands.clone(), do_box_analysis=True) for _ in range(16)]
+    return collate_data_list(rows, max_z_prime=N)
+
+
+@pytest.mark.parametrize('sampler', ['sample_random_crystal_parameters', 'sample_random_reduced_crystal_parameters'])
+def test_keep_handedness_changes_nothing_but_the_hands(crystals, sampler):
+    hands = torch.tensor([1.0, 1.0, -1.0, -1.0])
+    a, b = _p1_rows(crystals[14], 4, hands), _p1_rows(crystals[14], 4, hands)
+    getattr(a, sampler)(seed=11)
+    getattr(b, sampler)(seed=11, keep_handedness=True)
+    for k in ('cell_lengths', 'cell_angles', 'aunit_centroid', 'aunit_orientation'):
+        assert torch.equal(getattr(a, k), getattr(b, k)), k
+    assert torch.equal(b.aunit_handedness.float(), hands.expand(16, 4))
+    assert not torch.equal(a.aunit_handedness.float(), hands.expand(16, 4))  # the default still draws hands
+
+
+def test_random_p1_starts_keep_their_composition_through_a_relaxation(crystals):
+    from mxtaltools.crystal_building.p1_expansion import random_p1_batch
+    from mxtaltools.crystal_building.zp_doubling import _molecule_of
+    b = random_p1_batch(_molecule_of(crystals[14]), 4, 2, 4, seed=3)
+    assert int(b.sg_ind.unique()) == 1 and b.aunit_handedness.shape == (4, 4)
+    assert bool((b.aunit_handedness.sum(1) == 0).all())
+    out, rec = b.optimize_crystal_parameters(
+        return_record=True, optim_target='elj', enforce_reduced=False, compression_factor=1.0, cutoff=10, init_lr=0.05,
+        convergence_eps=0.0, optimizer_func='rprop', anneal_lr=False, grad_norm_clip=0.1, show_tqdm=False,
+        max_num_steps=30, target_packing_coeff=None, centroid_boundary='wrap')
+    hands = torch.stack([o.aunit_handedness.reshape(-1)[:4] for o in out])
+    assert bool((hands.sum(1) == 0).all()) and bool(torch.isfinite(rec['elj']).all())
+
+
 # ------------------------------------------------------------------ 8. count weight
 @pytest.mark.parametrize('sg, N, n', [(2, 4, 7 / 2), (14, 4, 1 / 2), (14, 8, 7 / 4), (15, 8, 7 / 4), (148, 6, 1 / 3),
                                       (19, 4, 1 / 4)])
