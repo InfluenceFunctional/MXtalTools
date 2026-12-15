@@ -10,6 +10,7 @@ subclass of the element class (e.g. ``MolCrystalDataBatch``); ``is_batch`` is Tr
 those objects.
 """
 import copy
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import (Any, Dict, Iterable, List, NamedTuple, Optional, Union)
 
@@ -29,7 +30,8 @@ from mxtaltools.dataset_utils.data_class_methods.crystal_analysis import MolCrys
 from mxtaltools.dataset_utils.data_class_methods.crystal_building import MolCrystalBuilding
 from mxtaltools.dataset_utils.data_class_methods.crystal_chem import MolCrystalChem
 from mxtaltools.dataset_utils.data_class_methods.crystal_io import MolCrystalIO
-from mxtaltools.dataset_utils.data_class_methods.crystal_ops import MolCrystalOps
+from mxtaltools.dataset_utils.data_class_methods.crystal_ops import MolCrystalOps, CellAngleRangeWarning, \
+    angles_outside_clean_range
 from mxtaltools.dataset_utils.data_class_methods.crystal_recipes import MolCrystalRecipes
 from mxtaltools.dataset_utils.data_class_methods.crystal_store import MolCrystalStore
 from mxtaltools.dataset_utils.data_class_methods.crystal_steps import MolCrystalSteps
@@ -2043,6 +2045,14 @@ class MolCrystalData(  # order crystal ops first to overwrite any mol ops
                 self.aunit_orientation = self.aunit_orientation[None, ...]
             if self.aunit_handedness.ndim == 1:
                 self.aunit_handedness = self.aunit_handedness[None, ...]
+            # a cell the clean would clip is a different crystal at the first relaxation or search step
+            if (not self.is_batch and isinstance(self.cell_angles, Tensor)
+                    and bool(angles_outside_clean_range(self.cell_angles).any())):
+                deg = [round(float(v), 1) for v in self.cell_angles.reshape(-1) * 180 / np.pi]
+                warnings.warn(f'MolCrystalData({self.identifier!r}): cell angles {deg} deg lie outside '
+                              f'clean_cell_parameters\' bound [36, 144] deg; a relaxation, search or noising step '
+                              f'clips them and evaluates a sheared crystal. Describe it in a reduced cell first '
+                              f'(Niggli angles lie in [60, 120] deg).', CellAngleRangeWarning, stacklevel=2)
 
         # z_prime against the unit map, where cheap (one row): the map must hold exactly the units 0 .. z_prime - 1
         # (a one-molecule row given z_prime 2 is refused, audit #2). Unit sizes and contiguity are checked when a

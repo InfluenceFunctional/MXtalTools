@@ -35,6 +35,23 @@ from mxtaltools.dataset_utils.utils import collate_data_list
 from mxtaltools.models.utils import get_mol_embedding_for_proxy, enforce_1d_bound
 from mxtaltools.reporting.utils import lightweight_one_sided_violin
 
+#: ``clean_cell_parameters``' default angle pad: each cell angle is bounded to pi/2 +/- (pi/2) * pad, [0.2 pi, 0.8 pi]
+#: (36 to 144 degrees) at 0.6. A Niggli-reduced cell has every angle in [60, 120] degrees.
+CLEAN_ANGLE_PAD = 0.6
+
+
+class CellAngleRangeWarning(UserWarning):
+    """A crystal was built with a cell angle outside ``clean_cell_parameters``' bound: any step that cleans the cell
+    (relaxation, search, noising) clips the angle and evaluates a different, sheared crystal."""
+
+
+def angles_outside_clean_range(cell_angles: torch.Tensor, angle_pad: float = CLEAN_ANGLE_PAD,
+                               tol: float = 1e-6) -> torch.Tensor:
+    """[n] bool: some angle of ``cell_angles`` [n, 3] (radians) lies outside ``clean_cell_parameters``' bound at
+    ``angle_pad`` by more than ``tol``."""
+    a = cell_angles.reshape(-1, 3).double()
+    return ((a - np.pi / 2).abs() > np.pi / 2 * angle_pad + tol).any(1)
+
 
 def _op_set(rotations, translations):
     return {(tuple(np.rint(r).astype(int).ravel()), tuple(np.round(np.mod(t, 1), 4) % 1))
@@ -2108,7 +2125,7 @@ class MolCrystalOps:
 
     def clean_cell_parameters(self, mode: str = 'hard',
                               canonicalize_orientations: bool = True,
-                              angle_pad: float = 0.6,
+                              angle_pad: float = CLEAN_ANGLE_PAD,
                               length_pad: float = 3.0,
                               constrain_z: bool = False,
                               ):
