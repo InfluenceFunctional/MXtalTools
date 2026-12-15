@@ -7,7 +7,7 @@ run name pool8x6sg<g>_c<k>, opt_seed SEED_BASE + g x 1e10 + k x 1e6.
 
 What differs from the eLJ batteries (task_cfg asserts every other key equal to pool8_nov09's task 0):
   * energy: every stage optim_target 'exp6' with exp6_kwargs {params: this folder's tuned_v2.json on the cluster,
-    charges: mmff} (exp-6 + shifted-force Coulomb, kJ/mol per molecule; the parameter set the owner accepted
+    charges: mmff, envelope: null} (exp-6 + shifted-force Coulomb, kJ/mol per molecule; sharp cutoff; the parameter set the owner accepted
     2026-12-03, byte-identical to gfn-diffusion energy_sampling/energies/exp6_params/tuned_v2.json, sha256 below);
   * minima.kT = RT at 300 K in kJ/mol (2.4943 kJ/mol), and the bfgs stage's early_stop_kT the same; eLJ's search kT
     (6.8595 raw units) times the trainer's eLJ scale 0.36358 is the same physical kT, so fmax (kT/A) and every
@@ -91,7 +91,9 @@ def task_cfg(sg, k, *, mol_path=None, out=None, num_samples=NUM_SAMPLES, slots=S
     for st in cfg['opt']:
         assert st['optim_target'] == 'elj' and st['centroid_boundary'] == 'wrap'
         st['optim_target'] = 'exp6'
-        st['exp6_kwargs'] = {'params': params, 'charges': 'mmff'}
+        # sharp cutoff, named (exp6_ff.search_exp6_envelope): the battery ran sharp, and its re-runs (carry_dec14) compare
+        # with its store, so they score the same energy
+        st['exp6_kwargs'] = {'params': params, 'charges': 'mmff', 'envelope': None}
         if st['optimizer_func'] == 'bfgs':
             st['energy_noise'] = ENERGY_NOISE
             st['early_stop_kT'] = KT

@@ -129,6 +129,35 @@ def _validated(spec: dict, name: str) -> dict:
                 charge_scale=scale)
 
 
+def search_exp6_envelope(opt_stages) -> Optional[float]:
+    """The exp-6 cutoff switch a crystal search's exp6 stages name, checked before the search starts.
+
+    A sharp cutoff (``envelope`` None, ``crystal_exp6_energy``'s default) makes the energy step by the pair energy as
+    every pair crosses the cutoff, and its autograd gradient, which the descent follows, has no term for the steps. A
+    search therefore names the switch: every stage with ``optim_target`` 'exp6' must carry ``exp6_kwargs.envelope``,
+    a width in Angstrom or an explicit null (sharp, by design: a printed WARNING line). Raises ValueError when an exp6
+    stage leaves it out. Returns the width (None when sharp, or when no stage is exp6)."""
+    as_dict = lambda v: dict(v) if isinstance(v, dict) else (dict(vars(v)) if v is not None else {})  # noqa: E731
+    stages = [as_dict(st) for st in opt_stages]
+    exp6 = [as_dict(st.get('exp6_kwargs')) for st in stages if str(st.get('optim_target', '')).lower() == 'exp6']
+    if not exp6:
+        return None
+    missing = [i for i, kw in enumerate(exp6) if 'envelope' not in kw]
+    if missing:
+        raise ValueError("cfg:opt: an exp6 stage's exp6_kwargs does not name envelope: set the exp-6 cutoff switch, a "
+                         "width in Angstrom (1.0 tested), or null for a sharp cutoff by design (its energy steps as "
+                         "every pair crosses the cutoff and the descent's gradient omits the steps)")
+    widths = {kw['envelope'] for kw in exp6}
+    if len(widths) > 1:
+        raise ValueError(f"cfg:opt: exp6 stages name different envelopes {sorted(widths, key=str)}")
+    width = widths.pop()
+    if width is None:
+        print("WARNING exp6 SHARP CUTOFF: cfg:opt exp6_kwargs.envelope is null, so the exp-6 pair energies end sharply "
+              "at the cutoff (energy steps at every pair crossing; the descent's gradient omits them). Sharp is by "
+              "design only", flush=True)
+    return width
+
+
 def register_parameter_set(name: str, spec: dict):
     """Make ``name`` usable wherever a parameter set is named (``params``, ``analyze``'s ``exp6_params``).
 

@@ -720,7 +720,7 @@ def test_exp6_options_reach_every_evaluation(mol, tmp_path, monkeypatch):
     path = str(tmp_path / 'fitted.json')
     with open(path, 'w') as fh:
         json.dump(spec, fh)
-    kw = {'params': path, 'charges': None}
+    kw = {'params': path, 'charges': None, 'envelope': None}   # a sharp cutoff, named (search_exp6_envelope)
     n = 3
     monkeypatch.setattr(rs, 'init_samples_to_optim', lambda config, target=None, num_samples=None: _placeholders(mol, n))
     seen = []
@@ -745,7 +745,8 @@ def test_exp6_options_reach_every_evaluation(mol, tmp_path, monkeypatch):
     assert torch.allclose(e, torch.cat([r.minimum_f.reshape(-1) for r in rows]).double(), atol=1e-3)
 
     bad = _run_cfg(tmp_path, n)
-    bad.opt = [dict(bad.opt[0], optim_target="exp6", exp6_kwargs=kw), dict(STAGE, optim_target="exp6")]
+    bad.opt = [dict(bad.opt[0], optim_target="exp6", exp6_kwargs=kw),
+               dict(STAGE, optim_target="exp6", exp6_kwargs=dict(kw, params='fit'))]
     with pytest.raises(ValueError):
         rs.crystal_search(bad)
 

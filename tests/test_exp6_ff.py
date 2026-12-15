@@ -389,3 +389,23 @@ def test_envelope_tail_accounts_for_the_switched_shell(acridine):
     pair_gap = ((ts['disp'] + ts['rep']) - (tw['disp'] + tw['rep'])).abs()
     total_gap = (sharp - smooth).abs()
     assert torch.all(pair_gap > 0.3) and torch.all(total_gap < 0.2 * pair_gap), (pair_gap, total_gap)
+
+
+def test_a_search_names_its_exp6_cutoff_switch(capsys):
+    """exp6_ff.search_exp6_envelope, which crystal_search calls before a search starts: an exp6 stage that leaves
+    exp6_kwargs.envelope out is refused, an explicit null (sharp) passes with a printed warning, a width passes quietly,
+    stages naming different widths are refused, and a search with no exp6 stage is not read."""
+    from types import SimpleNamespace
+    with pytest.raises(ValueError, match='does not name envelope'):
+        ff.search_exp6_envelope([{'optim_target': 'exp6', 'exp6_kwargs': {'params': 'fit'}}])
+    with pytest.raises(ValueError, match='does not name envelope'):
+        ff.search_exp6_envelope([{'optim_target': 'exp6'}])
+    capsys.readouterr()
+    assert ff.search_exp6_envelope([SimpleNamespace(optim_target='exp6', exp6_kwargs={'envelope': None})]) is None
+    assert 'WARNING exp6 SHARP CUTOFF' in capsys.readouterr().out
+    assert ff.search_exp6_envelope([{'optim_target': 'EXP6', 'exp6_kwargs': {'envelope': 1.0}}]) == 1.0
+    assert 'SHARP' not in capsys.readouterr().out
+    with pytest.raises(ValueError, match='different envelopes'):
+        ff.search_exp6_envelope([{'optim_target': 'exp6', 'exp6_kwargs': {'envelope': 1.0}},
+                                 {'optim_target': 'exp6', 'exp6_kwargs': {'envelope': None}}])
+    assert ff.search_exp6_envelope([{'optim_target': 'elj'}]) is None

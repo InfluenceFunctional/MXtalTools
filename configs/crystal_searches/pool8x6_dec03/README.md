@@ -29,7 +29,7 @@ and asserts that task 0 of every group equals pool8_nov09's task 0 in every key 
 
 | setting | eLJ batteries | this battery | why |
 |---|---|---|---|
-| energy (`optim_target`, every stage) | elj | exp6, `exp6_kwargs: {params: <this folder>/tuned_v2.json, charges: mmff}` | the accepted exp-6 parameter set (2026-12-03); kJ/mol per molecule, sharp cutoff |
+| energy (`optim_target`, every stage) | elj | exp6, `exp6_kwargs: {params: <this folder>/tuned_v2.json, charges: mmff}` (the battery ran with the key absent; `make_battery.py` now writes `envelope: null`, the same sharp cutoff, which `exp6_ff.search_exp6_envelope` requires named) | the accepted exp-6 parameter set (2026-12-03); kJ/mol per molecule, sharp cutoff |
 | `minima.kT`, bfgs `early_stop_kT` | 6.8595 (raw eLJ) | 2.4943 kJ/mol (RT at 300 K) | the same physical kT: 6.8595 x the trainer's eLJ scale 0.36358 = 2.494 kJ/mol |
 | bfgs `energy_noise` | 1e-4 kT | 3e-3 kT | exp-6's float32 energy is noisy at ~1e-3 kT; below the allowance the slope test rejected two thirds of the steps near each minimum |
 | `minima.check` | (true) | false | no Hessian or saddle descent on a new endpoint (MXtalTools 8c9415a1) |

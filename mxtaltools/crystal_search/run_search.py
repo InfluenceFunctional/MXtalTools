@@ -15,6 +15,7 @@ from tqdm import tqdm
 
 from mxtaltools.common.config_processing import load_yaml, dict2namespace
 from mxtaltools.common.utils import is_cuda_oom
+from mxtaltools.analysis.exp6_ff import search_exp6_envelope
 from mxtaltools.crystal_search.minima import MinimaLibrary, batch_keys, finish_minima
 from mxtaltools.crystal_search.minima import polish_evals as minima_polish_evals
 from mxtaltools.crystal_search.stream_search import check_stream_config, stream_search
@@ -225,6 +226,7 @@ def crystal_search(config):
     else:
         target = None
 
+    search_exp6_envelope(config.opt)  # an exp6 stage names its cutoff switch (null = sharp, warned)
     stream_cfg = check_stream_config(config)  # cfg:stream (crystal_search/stream_search.py) or None
     # the stream draws each condition's starts as it needs them: one template per molecule, space group and Z'
     samples_to_optim = init_samples_to_optim(config, target=target, num_samples=1) if stream_cfg else         init_samples_to_optim(config, target=target)
