@@ -333,7 +333,9 @@ def get_initial_state(config, crystal_batch, device, batch_idx):
     and ``sample_random_crystal_parameters`` otherwise. On both paths, if any crystal's ``packing_coeff`` differs
     from the target by more than 0.1, every crystal's ``cell_lengths`` is multiplied by
     ``(packing_coeff / target) ** (1 / 3)``, then ``clean_cell_parameters(mode='hard')`` and ``box_analysis()`` are
-    called. ``'target'`` samples as ``'random'`` does and then fails an assertion.
+    called. ``'target'`` samples as ``'random'`` does and then fails an assertion. With ``config.init_keep_handedness``
+    true (default false when absent) the ``'random'`` and ``'target'`` draws keep the batch's handedness (the search's
+    blank crystals carry +1 on every unit) where they would otherwise redraw every unit's handedness at Z' > 1.
 
     Parameters
     ----------
@@ -366,6 +368,7 @@ def get_initial_state(config, crystal_batch, device, batch_idx):
     # sample initial parameters
     if config.init_sample_method == 'data' or config.init_sample_method == 'in_config':
         return crystal_batch
+    keep_hand = bool(getattr(config, 'init_keep_handedness', False))
 
     # the target draw is seeded like the cell draw (its own generator, seed offset 1), so a task reproduces from its
     # config; it used the global generator, unseeded at this point of the first batch (2026-11-15)
@@ -397,11 +400,11 @@ def get_initial_state(config, crystal_batch, device, batch_idx):
         if config.init_reduced:
             crystal_batch.sample_random_reduced_crystal_parameters(
                 target_packing_coeff=target_cp,
-                seed=config.opt_seed + int(batch_idx * 10000))
+                seed=config.opt_seed + int(batch_idx * 10000), keep_handedness=keep_hand)
         else:
             crystal_batch.sample_random_crystal_parameters(
                 target_packing_coeff=target_cp,
-                seed=config.opt_seed + int(batch_idx * 10000))
+                seed=config.opt_seed + int(batch_idx * 10000), keep_handedness=keep_hand)
         if ((crystal_batch.packing_coeff - target_cp).abs() > 0.1).any():
             ratio = crystal_batch.packing_coeff / target_cp
             crystal_batch.cell_lengths *= ratio.pow(1.0 / 3.0)[:, None]
@@ -411,11 +414,11 @@ def get_initial_state(config, crystal_batch, device, batch_idx):
         if config.init_reduced:
             crystal_batch.sample_random_reduced_crystal_parameters(
                 target_packing_coeff=target_cp,
-                seed=config.opt_seed + int(batch_idx * 10000))
+                seed=config.opt_seed + int(batch_idx * 10000), keep_handedness=keep_hand)
         else:
             crystal_batch.sample_random_crystal_parameters(
                 target_packing_coeff=target_cp,
-                seed=config.opt_seed + int(batch_idx * 10000))
+                seed=config.opt_seed + int(batch_idx * 10000), keep_handedness=keep_hand)
         assert False, "Below is deprecated and probably unnecessary for now"
         # standard_cell = target.compute_standard_cell()
         # crystal_batch.cell_lengths = torch.tensor(standard_cell[0, :3], dtype=torch.float32,

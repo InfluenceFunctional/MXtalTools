@@ -280,6 +280,21 @@ def test_keep_handedness_changes_nothing_but_the_hands(crystals, sampler):
     assert not torch.equal(a.aunit_handedness.float(), hands.expand(16, 4))  # the default still draws hands
 
 
+@pytest.mark.parametrize('reduced', [True, False])
+def test_search_start_draw_keeps_hands_on_request(crystals, reduced):
+    """crystal_search.utils.get_initial_state: cfg init_keep_handedness keeps the batch's hands at Z' > 1 (the
+    search's blank crystals carry +1); absent, every unit's hand is redrawn."""
+    from types import SimpleNamespace
+    from mxtaltools.crystal_search.utils import get_initial_state
+    hands = torch.ones(4)
+    for keep, want in ((True, True), (None, False)):
+        cfg = SimpleNamespace(init_sample_method='random', init_target_cp=0.65, init_reduced=reduced, opt_seed=5)
+        if keep is not None:
+            cfg.init_keep_handedness = keep
+        b = get_initial_state(cfg, _p1_rows(crystals[14], 4, hands), 'cpu', 0)
+        assert torch.equal(b.aunit_handedness.float(), hands.expand(16, 4)) == want
+
+
 def test_random_p1_starts_keep_their_composition_through_a_relaxation(crystals):
     from mxtaltools.crystal_building.p1_expansion import random_p1_batch
     from mxtaltools.crystal_building.zp_doubling import _molecule_of
