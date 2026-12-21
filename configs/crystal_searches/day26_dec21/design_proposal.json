@@ -1,0 +1,9 @@
+{
+ "_note": "PROPOSAL, not the owner's choice (CSP Distributional Benchmark Paper session, 2026-12-21): the same molecules in every group; starts per group = the starts at which the exp-6 recall searches (20 Day molecules, 2,000 starts, mirror-merged basins within 10 kJ/mol) found half of the known basins, floor 50; 169 had no basin in the window, given the floor.",
+ "blocks": 5,
+ "groups_per_mol": 4,
+ "mols_per_group": 1000,
+ "starts": {"14": 574, "15": 486, "60": 356, "154": 333, "86": 253, "43": 250, "88": 207, "61": 205, "5": 201,
+            "33": 195, "56": 189, "20": 176, "13": 164, "9": 153, "96": 150, "29": 147, "19": 142, "148": 139,
+            "18": 93, "2": 85, "7": 70, "4": 69, "76": 50, "145": 50, "1": 50, "169": 50}
+}
