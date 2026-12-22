@@ -1,8 +1,8 @@
 # day26_dec21
 
 Exp-6 crystal searches on Day-size rigid molecules in all 26 space groups of the Day-1000 landscapes, as training
-data for the Day benchmark (owner direction, 2026-12-21). Z' = 1, CPU only. **Prepared, not rendered or submitted:**
-the owner sets the numbers. There are two proposals: `design_minimal.json` and `design_proposal.json`.
+data for the Day benchmark (owner direction, 2026-12-21). Z' = 1, CPU only. **Rendered from `design_dec22.json`, the
+owner's choice of 2026-12-22.** `design_minimal.json` and `design_proposal.json` are earlier proposals, not used.
 
 ## Molecules
 
@@ -71,24 +71,25 @@ these:
 
 - **Exp-6 cutoff switch:** `exp6_kwargs.envelope` is 1.0 Å (owner rule 2026-12-14). pool8x6 ran with a sharp cutoff.
 - **Starts:** set per group.
-- **Names, seeds, molecule files, params path:** run names `day26sg<g>_c<k>`; seeds 3e12 + g x 1e10 + k x 1e7; this
+- **Names, seeds, molecule files, params path:** run names `day26sg<g>_c<k>`; seeds 3e12 + g x 1e10 + k x 5e6; this
   folder's molecule files; this folder's `tuned_v2.json` (sha256 checked).
 
 Each task then runs `slim_outputs.py` and `net_from_slim.py` (the store's row source). The slim, which holds every
 descent state with its energy and gradient, is kept unless `DELETE_SLIM=1`.
 
-`design_minimal.json` (2026-12-22) is the minimal version, enough for an unconditional prior in every group:
+**`design_dec22.json` (chosen by the owner, 2026-12-22: more molecules with less group overlap):**
 
-- the same blocks and molecule counts as below (5 blocks, 6,500 molecules, 4 groups each, 1,000 per group);
-- a flat 100 starts per molecule and group, as pool8x6, so 100,000 starts per group;
+- 5 blocks of 5,200 molecules, 26,000 in all, each searched in one group drawn at random;
+- 1,000 molecules per group, 100 starts each, so 100,000 starts per group;
 - 1,040 tasks and 2,600,000 starts in all.
 
-`design_proposal.json` uses the same molecule counts, with starts set per group:
+No molecule is searched in two groups, so this set holds no direct comparison of one molecule across groups.
 
-- 5 blocks of 1,300 molecules (6,500 in all), 4 groups each, 1,000 molecules per group;
-- starts per group = the starts at which the exp-6 recall searches found half the known basins (floor 50; group 169
-  has no estimate and gets the floor);
-- 1,040 tasks and 4,837,000 starts in all.
+The two earlier proposals had 6,500 molecules in 4 groups each: `design_minimal.json` at a flat 100 starts, and
+`design_proposal.json` at the starts where the exp-6 recall searches found half the known basins (4,837,000 starts).
+
+A design with other blocks, groups or counts deals the chunks to other groups under the same run names, and one with
+only other starts finds its tasks already done. Render a second wave under its own names, seeds and output folder.
 
 ## Cost
 
@@ -109,15 +110,11 @@ on the cluster against ~0.65 on the dev box).*
 
 For comparison, the 8-heavy-atom pool8 molecules ran at 0.6-0.7 s per start on the same box.
 
-**The minimal version comes to about 900 core-hours, about 180 per block**; its longest task is about 1.3 h (group 43),
-its jobs ask for 4 h, and its slims take about 50 GB.
-
-**`design_proposal.json` comes to about 1,700 core-hours, about 340 per block** (`make_battery.py design_proposal.json
---dry_run`). Treat both totals as ±50%, since the dev-box noise compounds the cluster factor.
-
-Its longest task is group 14 at 574 starts: 25 x 574 x 1.25 s, about 5 h, so each job asks for 11 h. Memory: one task
-peaked at 1.67 GB (group 43, the most energy calls per start), about 13 GB for a job of 8 tasks against the 64G asked.
-Disk: slims are about 20 KB per start, about 95 GB for the proposal; nets are about a tenth of that.
+**`design_dec22.json` comes to about 900 core-hours, about 180 per block** (`make_battery.py design_dec22.json
+--dry_run`). Treat it as ±50%, since the dev-box noise compounds the cluster factor. The longest task is about 1.3 h
+(group 43), and its jobs ask for 4 h. Slims are about 20 KB per start, about 50 GB; nets are about a tenth of that.
+Memory: one task peaked at 1.67 GB (group 43, the most energy calls per start), about 13 GB for a job of 8 tasks
+against the 64G asked.
 
 ## Route to training (checked 2026-12-21)
 
@@ -128,16 +125,24 @@ On the dev box, 2 candidates x 4 starts were run in each of the 26 groups. Every
   `conditions.pt` and `test.pt`.
 - **Trainer layout.** Every row packs into the trainer's 26-group layout (`store_file.pack` with `FDSlotLayout`):
   dimension 12, chart points finite and in [-1, 1].
-- **Not checked:** a training run on a 26-group store.
+- **Not checked:** a training run on a 26-group store. The check above had both molecules in all 26 groups. In the real
+  design a molecule is in one group, and GFN's `net_to_store.py::test_file` and `eval_panels.py::panel_rows` keep only
+  molecules with rows in every group, so as they stand they select nothing (read from the code, 2026-12-22).
 
 The merge needs the gfn-diffusion root on `PYTHONPATH`; the cluster's store scripts already set it.
 
-## Launch (cluster), once the numbers are chosen and committed
+## Launch (cluster)
 
-    python make_battery.py DESIGN.json        # dev box: renders tasks/, submit_b<b>.sbatch, mols.sbatch; commit, push
-    cd /scratch/mk8347/projects/gfn_cond/MXtalTools && git pull && cd configs/crystal_searches/day26_dec21 && sbatch mols.sbatch
-    sbatch --array=0 submit_b0.sbatch         # smoke: the first 8 tasks of block 0 (the longest)
-    sbatch submit_b0.sbatch                   # then each block in turn: submit_b1.sbatch, ...
+`python make_battery.py design_dec22.json` (dev box) rendered `tasks/`, `submit_b0..b4.sbatch` and `mols.sbatch`.
+`launch.sh` submits them as one chain, on the cluster's login node:
+
+    cd /scratch/mk8347/projects/gfn_cond/MXtalTools && git pull && bash configs/crystal_searches/day26_dec21/launch.sh
+
+1. `mols.sbatch`: the molecule build;
+2. the first 8 tasks of block 0 (the longest), as a test, once the build succeeds;
+3. blocks 0 to 4, once the test succeeds. Block 0 skips the 8 tested tasks.
+
+If a step fails, Slurm cancels what waits on it. Running `launch.sh` again finishes only what is left.
 
 Outputs go under `/scratch/mk8347/data/crystal_datasets/conditional/day26_dec21/`:
 

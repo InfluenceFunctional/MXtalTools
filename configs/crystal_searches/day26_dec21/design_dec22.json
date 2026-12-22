@@ -1,0 +1,7 @@
+{
+ "_note": "The owner's choice, 2026-12-22: more molecules with less group overlap, one group per molecule. 26,000 molecules, 1,000 per group, 100 starts each (100k starts per group).",
+ "blocks": 5,
+ "groups_per_mol": 1,
+ "mols_per_group": 1000,
+ "starts": 100
+}

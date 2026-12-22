@@ -1,9 +1,9 @@
 """
 day26_dec21: exp-6 crystal searches on larger rigid molecules in the 26 space groups of the Day-1000 landscapes, as
 training data for the Day benchmark (owner direction 2026-12-21: larger, still rigid molecules and all of Day's
-space groups). Z' = 1, CPU only. Nothing is rendered until the owner picks the numbers.
+space groups). Z' = 1, CPU only.
 
-Numbers: a design file (JSON; design_proposal.json is a proposal, not the owner's choice):
+Numbers: a design file (JSON; design_dec22.json is the owner's choice, 2026-12-22):
   blocks           B, the number of blocks;
   groups_per_mol   k, the space groups each molecule is searched in;
   mols_per_group   molecules searched in each group over all blocks: one number for every group, or {group: n};
@@ -35,7 +35,7 @@ source, 0.2 A net within 10 kT), so no separate net pass is needed; the slim (de
 gradients) is kept unless DELETE_SLIM=1. Within a block, tasks are ordered by estimated cost (S_PER_START x starts),
 longest first, so the TASKS_PER_JOB tasks of one job take similar times.
 
-    python make_battery.py design_proposal.json --dry_run    # counts and estimated cost, nothing written
+    python make_battery.py design_dec22.json --dry_run       # counts and estimated cost, nothing written
     python make_battery.py DESIGN.json                       # writes tasks/b<b>/<i>.yaml, INDEX.tsv,
                                                              # submit_b<b>.sbatch, mols.sbatch, settings.json
 """
@@ -75,7 +75,7 @@ ENVELOPE = 1.0                 # A
 SEED = 20261221                # group assignment
 SEED_BASE = 3_000_000_000_000  # above trainmol_dec15 (2e12 + 61 x 1e10 + 6 x 1e8 + ... < 2.62e12)
 SEED_GROUP = 10_000_000_000
-CHUNK_STRIDE = 10_000_000      # a task's start batches use opt_seed + 1e4 x batch (CHUNK_SIZE x ceil(starts / slots) batches)
+CHUNK_STRIDE = 5_000_000       # a task's start batches use opt_seed + 1e4 x batch (CHUNK_SIZE x ceil(starts / slots) batches)
 TASKS_PER_JOB = 8              # tasks side by side in one job, one core each
 CONCURRENT = 100               # array throttle per block: jobs at once
 #: memory per job of TASKS_PER_JOB tasks: one task peaked at 1.67 GB (group 43, 50 slots, dev box 2026-12-21), so 8
