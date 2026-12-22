@@ -1,0 +1,7 @@
+{
+ "_note": "PROPOSAL, not the owner's choice (2026-12-22): the minimal version, enough for an unconditional prior in every group. Flat ~100k starts per group, the owner's 2026-12-21 figure for an unconditional prior over a diverse molecule set; 100 starts per molecule and group, as pool8x6_dec03.",
+ "blocks": 5,
+ "groups_per_mol": 4,
+ "mols_per_group": 1000,
+ "starts": 100
+}

@@ -2,7 +2,7 @@
 
 Exp-6 crystal searches on Day-size rigid molecules in all 26 space groups of the Day-1000 landscapes, as training
 data for the Day benchmark (owner direction, 2026-12-21). Z' = 1, CPU only. **Prepared, not rendered or submitted:**
-the owner sets the numbers (`design_proposal.json` is a proposal from the benchmark session).
+the owner sets the numbers. There are two proposals: `design_minimal.json` and `design_proposal.json`.
 
 ## Molecules
 
@@ -10,7 +10,7 @@ the owner sets the numbers (`design_proposal.json` is a proposal from the benchm
 
 - **Eligible.** Rows of GFN training pool v1 whose skeleton (InChIKey first block) is in the Day-like pool v0
   (C/H/N/O/F, MW < 230, no rotatable bond, no CH3/OH/NH2/SH rotor group). Each row must also be rigid in v1's own
-  columns, and must have a split in split v2 (2026-11-20, the split the pool8x6 store uses).
+  columns, and must have a split in split v2 (2026-11-20).
 - **Count.** 322,057 stereo-defined keys on 149,411 skeletons. Excluded: 1,492 v1 tautomers that carry a rotor, and
   6,508 keys that have no v2 split.
 - **Order.** Skeletons are shuffled (seed 20261221), then one stereoisomer is drawn per skeleton. Any prefix of the
@@ -18,6 +18,11 @@ the owner sets the numbers (`design_proposal.json` is a proposal from the benchm
 - **What was written.** Splits: 35,485 train, 2,624 heldout_scaffold, 1,891 heldout_random. 2,925 candidates are
   pool8 molecules. Heavy atoms over the first 7,500 candidates: 8 / 13 / 16 (5th percentile / median / 95th
   percentile). Day: 7 / 12 / 16.
+- **Held-out split differs from pool8x6's.** The pool8x6 store was built with the older split v1
+  (`pool8_nov09/mols/pool8_mols.tsv`); this battery uses split v2. Of the 2,925 shared candidates, 276 are train in
+  pool8x6 and held out here, and 31 the reverse. Of the 4,515 held-out candidates, 289 share a skeleton with a pool8x6
+  training molecule. So a model trained on pool8x6 gives no clean held-out read here, nor does training on both stores,
+  unless those molecules are dropped.
 - **No Day molecule.** The script asserts that no candidate shares a skeleton with any Day-1000 molecule (perceived
   or CSD form), nor a stereo-free SMILES.
 
@@ -72,7 +77,13 @@ these:
 Each task then runs `slim_outputs.py` and `net_from_slim.py` (the store's row source). The slim, which holds every
 descent state with its energy and gradient, is kept unless `DELETE_SLIM=1`.
 
-`design_proposal.json` gives the same molecules in every group:
+`design_minimal.json` (2026-12-22) is the minimal version, enough for an unconditional prior in every group:
+
+- the same blocks and molecule counts as below (5 blocks, 6,500 molecules, 4 groups each, 1,000 per group);
+- a flat 100 starts per molecule and group, as pool8x6, so 100,000 starts per group;
+- 1,040 tasks and 2,600,000 starts in all.
+
+`design_proposal.json` uses the same molecule counts, with starts set per group:
 
 - 5 blocks of 1,300 molecules (6,500 in all), 4 groups each, 1,000 molecules per group;
 - starts per group = the starts at which the exp-6 recall searches found half the known basins (floor 50; group 169
@@ -98,10 +109,13 @@ on the cluster against ~0.65 on the dev box).*
 
 For comparison, the 8-heavy-atom pool8 molecules ran at 0.6-0.7 s per start on the same box.
 
-**The proposal comes to about 1,700 core-hours, about 340 per block** (`make_battery.py design_proposal.json
---dry_run`). Treat it as ±50%, since the dev-box noise compounds the cluster factor.
+**The minimal version comes to about 900 core-hours, about 180 per block**; its longest task is about 1.3 h (group 43),
+its jobs ask for 4 h, and its slims take about 50 GB.
 
-The longest task is group 14 at 574 starts: 25 x 574 x 1.25 s, about 5 h, so each job asks for 11 h. Memory: one task
+**`design_proposal.json` comes to about 1,700 core-hours, about 340 per block** (`make_battery.py design_proposal.json
+--dry_run`). Treat both totals as ±50%, since the dev-box noise compounds the cluster factor.
+
+Its longest task is group 14 at 574 starts: 25 x 574 x 1.25 s, about 5 h, so each job asks for 11 h. Memory: one task
 peaked at 1.67 GB (group 43, the most energy calls per start), about 13 GB for a job of 8 tasks against the 64G asked.
 Disk: slims are about 20 KB per start, about 95 GB for the proposal; nets are about a tenth of that.
 
