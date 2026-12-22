@@ -26,7 +26,8 @@ Per candidate:
 writes OUT_DIR/day26_mols_chunk<k>.pt (list of MolData; chunk k = block k // (M / chunk_size)), OUT_DIR/molecules.tsv
 (key, smiles, split, n_heavy, block, chunk, order, source built|pool8: the split table the store build reads) and
 OUT_DIR/failed.tsv (order, key, smiles, reason). Stops with an error if the candidates run out. A finished build
-(molecules.tsv present) is checked against the arguments and left alone. --limit builds only the first N candidates
+(molecules.tsv present) is checked against the arguments and left alone. Every PART candidates are saved in
+OUT_DIR/parts/ as they are done, and a rerun reads them back, so a stopped build loses at most one part. --limit builds only the first N candidates
 and writes OUT_DIR/probe.tsv (a timing and failure-rate probe; no chunk files).
 """
 import argparse
@@ -43,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 N_CONF, MAX_ITERS = 8, 2000
 FIXED_POINT_TOL = 1e-4  # A, as prep_qm9_anchor_mols.py (pool8_nov09)
 PARAMS = 'tuned_v2.json'
+PART = 1000  # candidates per saved part
 STALL_S = 600  # no result for this long: a worker died or the result pipe broke; stop rather than wait for the wall
 
 
@@ -207,24 +209,38 @@ def main(argv=None):
               f'{len(missing)} not (charge-excluded or not built there): those are built here', flush=True)
     kept, failed, probe = [], [], []
     t0 = time.time()
+    parts = out / 'parts'
+    if not a.limit:
+        parts.mkdir(exist_ok=True)
     with Pool(a.workers, initializer=_init, initargs=(pool8, a.params)) as p:
-        results = p.imap(work, cand)  # chunksize 1: only that iterator takes a timeout
-        for _ in range(len(cand)):
-            try:
-                row, md, e, why, source, dt = results.next(timeout=STALL_S)
-            except Stalled:
-                p.terminate()
-                raise SystemExit(f'no result for {STALL_S} s after {len(probe)} candidates ({len(kept)} kept): stopped')
-            probe.append((row['order'], row['key'], row['n_heavy'], source, why or '', f'{dt:.3f}'))
-            if md is None:
-                failed.append((row['order'], row['key'], row['smiles'], why))
+        for i in range(0, len(cand), PART):
+            f = parts / f'candidates_{i}_{i + PART}.pkl'
+            if not a.limit and f.exists():
+                res = pickle.loads(f.read_bytes())
             else:
-                kept.append((row, pickle.loads(md), e, source))
+                res, it = [], p.imap(work, cand[i:i + PART])  # chunksize 1: only that iterator takes a timeout
+                for _ in cand[i:i + PART]:
+                    try:
+                        res.append(it.next(timeout=STALL_S))
+                    except Stalled:
+                        p.terminate()
+                        raise SystemExit(f'no result for {STALL_S} s after {i + len(res)} candidates: stopped')
+                if not a.limit:
+                    tmp = Path(str(f) + '.tmp')
+                    tmp.write_bytes(pickle.dumps(res))
+                    os.replace(tmp, f)
+            for row, md, e, why, source, dt in res:
+                if not a.limit and len(kept) >= need:
+                    break
+                probe.append((row['order'], row['key'], row['n_heavy'], source, why or '', f'{dt:.3f}'))
+                if md is None:
+                    failed.append((row['order'], row['key'], row['smiles'], why))
+                else:
+                    kept.append((row, pickle.loads(md), e, source))
+            print(f'{len(probe)} candidates, {len(kept)} kept, {time.time() - t0:.0f} s', flush=True)
             if not a.limit and len(kept) >= need:
                 p.terminate()
                 break
-            if len(probe) % 1000 == 0:
-                print(f'{len(probe)} candidates, {len(kept)} kept, {time.time() - t0:.0f} s', flush=True)
     if a.limit:
         with open(out / 'probe.tsv', 'w', newline='') as fh:
             w = csv.writer(fh, delimiter='\t', lineterminator='\n')
