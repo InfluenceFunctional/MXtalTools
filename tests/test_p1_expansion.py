@@ -13,11 +13,14 @@ crystal_building/p1_expansion.py: a Z'=1 crystal re-described as a P1 crystal of
 4. The a(2) = 7 doubled boxes of a P-1 crystal reduce to 7 different cells, each of twice the primitive volume.
 5. Energy: the eLJ energy per molecule of each P1 re-description equals the parent's.
 6. A box drawn at random is reproducible with a seeded generator and covers every box lattice.
+7. The count weight equals the number of copies found by listing every (box lattice, labelling) of a crystal, alone and
+   together with its mirror twin.
 
 CPU only.
 """
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
@@ -330,6 +333,75 @@ def test_spglib_reads_the_same_count_weight_off_the_p1_box(crystals, sg):
     assert got['count_weight'] == pytest.approx(count_weight(ops, 2 * z_a)), got
     if sg == 148:  # box 3's lattice is not kept by the 3-fold: spglib sees 1 of the 3 rotations on the box's basis
         assert (got['rotations'], got['rotations_in_box']) == (3, 1), got
+
+
+def _copies_by_enumeration(sg: int, n_molecules: int) -> tuple:
+    """(copies of crystal A, copies of A or its mirror twin) of n labelled ACHIRAL molecules in P1 boxes, counted by
+    listing. A state is (twin 0/1, box lattice, site of each label), for one crystal of space group sg (primitive
+    setting) with a molecule at a general position. States related by a proper operation of the crystal are one copy;
+    an improper operation s makes the mirror image of (lattice L, labelling f) the state (s L, s f) of the crystal
+    itself."""
+    from fractions import Fraction as F
+    from functools import lru_cache
+    from itertools import permutations, product
+    from mxtaltools.constants.space_group_info import SYM_OPS
+    ops = [([[int(round(float(o[i][j]))) for j in range(3)] for i in range(3)],
+            [F(float(o[i][3])).limit_denominator(12) for i in range(3)]) for o in SYM_OPS[sg]]
+    k, x0 = n_molecules // len(ops), (F(13, 100), F(27, 100), F(41, 100))
+    det = lambda m: sum(m[0][i] * (m[1][(i + 1) % 3] * m[2][(i + 2) % 3] - m[1][(i + 2) % 3] * m[2][(i + 1) % 3])
+                        for i in range(3))
+    mul = lambda m, v: [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
+    sites = [[a + b for a, b in zip(mul(W, x0), w)] for W, w in ops]
+    lattices = []
+    for h in sublattice_bases(k).tolist():
+        pts = [mul(h, v) for v in product(range(k), repeat=3)]
+        lattices.append(frozenset(tuple(c % k for c in p) for p in pts))
+    coset = [{v: min(tuple((a + b) % k for a, b in zip(v, l)) for l in lat) for v in product(range(k), repeat=3)}
+             for lat in lattices]
+
+    @lru_cache(None)
+    def image(L, site, o):
+        (W, w), (j, tau) = moves[o], site
+        p = [a + b for a, b in zip(mul(W, sites[j]), w)]
+        j2, u = next((i, [int(a - b) for a, b in zip(p, x)]) for i, x in enumerate(sites)
+                     if all((a - b).denominator == 1 for a, b in zip(p, x)))
+        L2 = lattices.index(frozenset(tuple(c % k for c in mul(W, l)) for l in lattices[L]))
+        return L2, (j2, coset[L2][tuple((a + b) % k for a, b in zip(mul(W, tau), u))])
+
+    identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    shifts = [(identity, list(e)) for e in identity]
+    moves = ops + shifts
+    proper = [i for i, o in enumerate(moves) if det(o[0]) > 0]
+    improper = [i for i, o in enumerate(moves) if det(o[0]) < 0]
+    states = [(m, L, f) for m in (0, 1) for L in range(len(lattices)) for f in
+              permutations([(j, c) for j in range(len(sites)) for c in sorted(set(coset[L].values()))])]
+    parent = {s: s for s in states}
+
+    def find(s):
+        while parent[s] != s:
+            parent[s] = parent[parent[s]]
+            s = parent[s]
+        return s
+
+    for m, L, f in states:
+        for m2, o in [(m, o) for o in proper] + ([(0, improper[0])] if m == 1 and improper else []):
+            got = [image(L, site, o) for site in f]
+            parent[find((m, L, f))] = find((m2, got[0][0], tuple(g[1] for g in got)))
+    return len({find(s) for s in states if s[0] == 0}), len({find(s) for s in states})
+
+
+@pytest.mark.parametrize('sg, N', [(2, 4), (4, 4), (4, 6), (7, 4), (19, 4), (29, 4)])
+def test_count_weight_is_the_enumerated_number_of_copies(sg, N):
+    """copies = N! n_A for an achiral molecule; with the mirror twin counted, twice that in a group without improper
+    operations (P2_1, P2_1 2_1 2_1) and the same in one with (P-1, Pc, Pca2_1)."""
+    from math import factorial
+    from mxtaltools.constants.space_group_info import SYM_OPS
+    from mxtaltools.crystal_building.p1_expansion import count_weight
+    ops = torch.as_tensor(np.array(SYM_OPS[sg]), dtype=torch.float64)
+    alone, with_twin = _copies_by_enumeration(sg, N)
+    assert alone == pytest.approx(factorial(N) * count_weight(ops, N))
+    assert with_twin == pytest.approx(factorial(N) * count_weight(ops, N, twin_counted=True))
+    assert with_twin == alone * (2 if sg in (4, 19) else 1)
 
 
 # ------------------------------------------------------------------ 6. random box

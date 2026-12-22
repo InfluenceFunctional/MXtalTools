@@ -354,22 +354,35 @@ def rotation_count(ops) -> int:
     return len(torch.unique(torch.round(proper).long().reshape(-1, 9), dim=0))
 
 
-def count_weight(ops, n_molecules: int) -> float:
+def has_improper(ops) -> bool:
+    """True when an operator ([Z, 4, 4] fractional affine) inverts handedness (rotation part of det -1)."""
+    W = torch.as_tensor(ops, dtype=F64).reshape(-1, 4, 4)[:, :3, :3]
+    return bool((torch.linalg.det(W) < 0).any())
+
+
+def count_weight(ops, n_molecules: int, twin_counted: bool = False) -> float:
     """n_A = a(k) / (k |Rot_A|): the weight of the crystal's copies in an n_molecules-molecule P1 box (k = n_molecules
     / Z_A), the term ln n_A subtracted when box probabilities are turned into per-molecule free energies of the
-    infinite crystal. Raises ValueError when n_molecules is not a multiple of Z_A."""
+    infinite crystal. Raises ValueError when n_molecules is not a multiple of Z_A.
+
+    A crystal with no improper operation has a mirror twin. ``twin_counted``: the box probability p_A this weight is
+    used with counts the twin as A, and the box can hold it (its composition is its own mirror image: an achiral
+    molecule, or as many units of either hand). The weight of such a crystal is then doubled; a crystal with an
+    improper operation is its own twin and keeps its weight. An RDF is the same for both twins, so identity by RDF
+    counts the twin."""
     z_a = primitive_content(ops)[0]
     if n_molecules < 1 or n_molecules % z_a:
         raise ValueError(f'a box of {n_molecules} molecules does not hold whole primitive cells of {z_a} molecules')
     k = n_molecules // z_a
-    return n_box_lattices(k) / (k * rotation_count(ops))
+    twins = 2 if twin_counted and not has_improper(ops) else 1
+    return twins * n_box_lattices(k) / (k * rotation_count(ops))
 
 
 def box_symmetry(crystal, symprec: float = 1e-3) -> dict:
     """spglib's reading of a P1 crystal (a single MolCrystalData, sg 1): dict(sg, k, rotations, rotations_in_box,
     z_a, count_weight). sg is the space group spglib finds; k the number of the crystal's lattice translations inside
     the box (spglib's pure translations); rotations = |Rot_A|, the proper rotations of sg's point group; z_a = Z' / k;
-    count_weight = a(k) / (k |Rot_A|). rotations_in_box counts only the rotations that map this box's lattice onto
+    count_weight = a(k) / (k |Rot_A|), the mirror twin not counted (count_weight's default). rotations_in_box counts only the rotations that map this box's lattice onto
     itself, all that spglib can express on the box's own basis: a rotation that maps the box lattice onto another of
     the a(k) does not appear, which is why the weight takes |Rot_A| from the space group. The unit cell is built as
     the energy routes build it (mol2ucell, std_orientation=True). For an expanded crystal the weight agrees with
