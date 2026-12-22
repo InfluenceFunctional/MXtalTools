@@ -1,7 +1,7 @@
 #!/bin/bash
-#SBATCH --time=02:00:00
-#SBATCH --mem=32G
-#SBATCH --cpus-per-task=16
+#SBATCH --time=01:15:00
+#SBATCH --mem=12G
+#SBATCH --cpus-per-task=8
 #SBATCH --tasks-per-node=1
 #SBATCH --mail-user=mjakilgour@gmail.com
 #SBATCH --mail-type=FAIL
@@ -24,9 +24,18 @@ OUT=/scratch/mk8347/data/crystal_datasets/conditional/day26_dec21/mols
 FRAME_BLOB=ff4e836e446452b74dadf3c83ce01a7b8a000513
 [ "$(git -C "${MXT_ROOT}" hash-object mxtaltools/common/geometry_utils.py)" = "${FRAME_BLOB}" ] \
     || { echo "FATAL: mxtaltools/common/geometry_utils.py is not the battery's frame rule (blob ${FRAME_BLOB})"; exit 1; }
+# every 4 minutes, the CPU use Slurm itself has on record for this job (root cancelled two builds on 2026-12-22 while
+# sacct's TotalCPU read zero); ends with the job
+( while sleep 240; do
+      echo "SLURM_CPU $(date +%T) $(sstat -a -n -P -j "${SLURM_JOB_ID}" --format=JobID,AveCPU,MaxRSS,TRESUsageInTot 2>&1 | tr '\n' ' ')"
+  done ) &
+WATCH=$!
 srun singularity exec --overlay ${OVERLAY}:ro --bind ${PROJECT_ROOT}:${PROJECT_ROOT} \
     --bind /scratch/mk8347/data:/scratch/mk8347/data ${IMAGE} /bin/bash -c "
         source /ext3/env.sh
         export PYTHONPATH=${MXT_ROOT}:${PYLIBS}:\$PYTHONPATH CUDA_VISIBLE_DEVICES=-1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-        python -u ${HERE}/build_mols.py ${OUT} --blocks @BLOCKS@ --mols_per_block @MOLS_PER_BLOCK@ --workers 16 \
+        python -u ${HERE}/build_mols.py ${OUT} --blocks @BLOCKS@ --mols_per_block @MOLS_PER_BLOCK@ --workers 8 \
             --pool8_dir ${POOL8}"
+RC=$?
+kill ${WATCH} 2>/dev/null
+exit ${RC}
