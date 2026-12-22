@@ -34,6 +34,7 @@ import csv
 import gzip
 import hashlib
 import os
+import pickle
 import sys
 import time
 from pathlib import Path
@@ -42,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 N_CONF, MAX_ITERS = 8, 2000
 FIXED_POINT_TOL = 1e-4  # A, as prep_qm9_anchor_mols.py (pool8_nov09)
 PARAMS = 'tuned_v2.json'
+STALL_S = 600  # no result for this long: a worker died or the result pipe broke; stop rather than wait for the wall
 
 
 def candidates():
@@ -139,6 +141,9 @@ def _init(pool8, params):
 
 
 def work(row):
+    """(row, pickled MolData or None, MMFF energy, reason, source, seconds). The molecule goes back as bytes: a tensor
+    returned through a Pool on Linux holds a file descriptor open in the parent for as long as it is kept, and the
+    parent keeps thousands."""
     t0 = time.time()
     key, smi = row['key'], row['smiles']
     try:
@@ -151,7 +156,7 @@ def work(row):
             why = exp6_check(md, smi, _PARAMS)
     except Exception as ex:  # one candidate that raises must not take the build down
         md, e, why, source = None, None, f'error: {type(ex).__name__}: {ex}', 'built'
-    return row, (md if why is None else None), e, why, source, time.time() - t0
+    return row, (pickle.dumps(md) if why is None else None), e, why, source, time.time() - t0
 
 
 def pool8_molecules(pool8_dir, keys):
@@ -180,7 +185,7 @@ def main(argv=None):
     ap.add_argument('--limit', type=int, default=0)
     a = ap.parse_args(argv)
     import torch
-    from multiprocessing import Pool
+    from multiprocessing import Pool, TimeoutError as Stalled
     assert a.mols_per_block % a.chunk_size == 0, 'a block must be whole chunks'
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -203,12 +208,18 @@ def main(argv=None):
     kept, failed, probe = [], [], []
     t0 = time.time()
     with Pool(a.workers, initializer=_init, initargs=(pool8, a.params)) as p:
-        for row, md, e, why, source, dt in p.imap(work, cand, chunksize=4):
+        results = p.imap(work, cand)  # chunksize 1: only that iterator takes a timeout
+        for _ in range(len(cand)):
+            try:
+                row, md, e, why, source, dt = results.next(timeout=STALL_S)
+            except Stalled:
+                p.terminate()
+                raise SystemExit(f'no result for {STALL_S} s after {len(probe)} candidates ({len(kept)} kept): stopped')
             probe.append((row['order'], row['key'], row['n_heavy'], source, why or '', f'{dt:.3f}'))
             if md is None:
                 failed.append((row['order'], row['key'], row['smiles'], why))
             else:
-                kept.append((row, md, e, source))
+                kept.append((row, pickle.loads(md), e, source))
             if not a.limit and len(kept) >= need:
                 p.terminate()
                 break
