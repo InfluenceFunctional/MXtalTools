@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --time=04:00:00
-#SBATCH --mem=64G
+#SBATCH --mem=24G
 #SBATCH --cpus-per-task=8
 #SBATCH --tasks-per-node=1
 #SBATCH --mail-user=mjakilgour@gmail.com
@@ -66,6 +66,11 @@ for J in $(seq 0 $(( TASKS_PER_JOB - 1 ))); do
     O=$(awk '/^out_dir:/{print $2}' "${TASKS}/${T}.yaml" 2>/dev/null)
     [ -n "${R}" ] && [ -n "${O}" ] && clear_dead_lease "${O}/${R}_owner.json"
 done
+# every 10 minutes, the CPU and memory use Slurm itself has on record for this job (as mols.sbatch)
+( while sleep 600; do
+      echo "SLURM_CPU $(date +%T) $(sstat -a -n -P -j "${SLURM_JOB_ID}" --format=JobID,AveCPU,MaxRSS,TRESUsageInTot 2>&1 | tr '\n' ' ')"
+  done ) &
+WATCH=$!
 srun singularity exec \
     --overlay ${OVERLAY}:ro \
     --bind ${PROJECT_ROOT}:${PROJECT_ROOT} \
@@ -135,5 +140,6 @@ PY
         for P in \"\${PIDS[@]}\"; do wait \$P || FAIL=1; done
         exit \$FAIL"
 RC=$?
+kill ${WATCH} 2>/dev/null
 echo "JOB ${SLURM_ARRAY_JOB_ID}_${JOB} status=${RC} end=$(date -Is)"
 exit ${RC}

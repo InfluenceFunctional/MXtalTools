@@ -114,7 +114,7 @@ For comparison, the 8-heavy-atom pool8 molecules ran at 0.6-0.7 s per start on t
 --dry_run`). Treat it as ±50%, since the dev-box noise compounds the cluster factor. The longest task is about 1.3 h
 (group 43), and its jobs ask for 4 h. Slims are about 20 KB per start, about 50 GB; nets are about a tenth of that.
 Memory: one task peaked at 1.67 GB (group 43, the most energy calls per start), about 13 GB for a job of 8 tasks
-against the 64G asked.
+against the 24G asked.
 
 ## Route to training (checked 2026-12-21)
 

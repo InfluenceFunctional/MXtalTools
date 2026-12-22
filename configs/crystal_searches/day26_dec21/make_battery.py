@@ -79,8 +79,8 @@ CHUNK_STRIDE = 5_000_000       # a task's start batches use opt_seed + 1e4 x bat
 TASKS_PER_JOB = 8              # tasks side by side in one job, one core each
 CONCURRENT = 100               # array throttle per block: jobs at once
 #: memory per job of TASKS_PER_JOB tasks: one task peaked at 1.67 GB (group 43, 50 slots, dev box 2026-12-21), so 8
-#: tasks ~13 GB; 64G is pool8x6_dec03's request, which scheduled at once
-JOB_MEM = '64G'
+#: tasks ~13 GB (was 64G; cut 2026-12-22, when root cancelled jobs asking far more than they used)
+JOB_MEM = '24G'
 #: estimated cluster seconds per start by group (README, Cost): the dev box's one-core rate on 4 Day-size candidates
 #: x 25 starts (2026-12-21) times 1.5, pool8x6_dec03's cluster-to-dev-box ratio (0.97 vs ~0.65 s per start); an
 #: untimed group takes DEFAULT_S_PER_START, the timed non-43 groups' top rate. Sets the task order and the wall time:
