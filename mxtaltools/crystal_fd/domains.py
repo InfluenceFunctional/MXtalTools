@@ -429,6 +429,15 @@ def in_asu(desc: CrystalDescription, section: Optional[Section] = None, tol: flo
 # free axes, images, handedness
 # ---------------------------------------------------------------------------
 
+def free_gauge(sg: int):
+    """(free [3] bool, gauge [3] float64) of a space group: its free axes and the value the fold puts them at (0 on
+    the other axes)."""
+    tab = group_table(int(sg))
+    free = tab.free.cpu()
+    half = tab.trainer_box.cpu().to(torch.float64) / 2
+    return free, torch.where(free, half, torch.zeros_like(half))
+
+
 def gauge_free_axes(desc: CrystalDescription) -> CrystalDescription:
     """Z' = 1 rows with every free coordinate at the gauge (``canonicalize_free_axes``' value)."""
     _check_zp1(desc)

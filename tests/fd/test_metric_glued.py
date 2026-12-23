@@ -34,7 +34,11 @@ D2R = math.pi / 180
 GENERIC = {2: [6.5, 8.0, 9.5, 100.0, 105.0, 95.0], 4: [9.0, 7.0, 13.0, 90.0, 105.0, 90.0],
            14: [9.0, 7.0, 13.0, 90.0, 105.0, 90.0], 15: [9.0, 7.0, 13.0, 90.0, 105.0, 90.0],
            19: [7.0, 9.5, 12.5, 90.0, 90.0, 90.0], 61: [7.0, 9.5, 12.5, 90.0, 90.0, 90.0],
-           148: [12.0, 12.0, 8.0, 90.0, 90.0, 120.0]}
+           148: [12.0, 12.0, 8.0, 90.0, 90.0, 120.0],
+           # polar groups: free centre axes b (5), a and c (7, 9), c (43), all three (1)
+           1: [6.5, 8.0, 9.5, 100.0, 105.0, 95.0], 5: [13.0, 7.0, 9.0, 90.0, 105.0, 90.0],
+           7: [9.0, 7.0, 13.0, 90.0, 105.0, 90.0], 9: [13.0, 7.0, 9.0, 90.0, 105.0, 90.0],
+           43: [15.0, 18.0, 7.0, 90.0, 90.0, 90.0]}
 
 
 def _cell(c):
@@ -158,7 +162,7 @@ def _pairs_and_triangle(sg, can, raw):
     return d, same, float(viol.max())
 
 
-FREE_ANGLES = {2: [0, 1, 2], 4: [1], 14: [1], 15: [1], 19: [], 61: [], 148: []}
+FREE_ANGLES = {1: [0, 1, 2], 2: [0, 1, 2], 4: [1], 5: [1], 7: [1], 9: [1], 14: [1], 15: [1], 19: [], 43: [], 61: [], 148: []}
 
 
 @pytest.mark.parametrize('sg', sorted(GENERIC))
@@ -180,6 +184,13 @@ FACES = [  # (name, sg, cell, free angles, bound on glued / same-basis)
     ('monoclinic |c cos beta| = a, GLIDE', 14, [9.0, 7.0, 15.0, 90.0, math.acos(-0.6) / D2R, 90.0], [1], TIGHT),
     ('monoclinic |c cos beta| = a, CENTRED', 15, [9.0, 7.0, 15.0, 90.0, math.acos(-0.6) / D2R, 90.0], [1], TIGHT),
     ('monoclinic |c cos beta| = a, FREE', 4, [9.0, 7.0, 15.0, 90.0, math.acos(-0.6) / D2R, 90.0], [1], TIGHT),
+    # polar groups whose basis changes move a free coordinate off the gauge (fixed 2026-12-22: these read half a cell
+    # edge, 3-5 A, between a crystal and itself)
+    ('polar C2, beta = 90', 5, [14.5, 9.5, 7.0, 90.0, 90.0, 90.0], [1], TIGHT),
+    ('polar Pc, beta = 90', 7, [9.0, 7.0, 11.0, 90.0, 90.0, 90.0], [1], TIGHT),
+    ('polar Pc, |c cos beta| = a', 7, [9.0, 7.0, 15.0, 90.0, math.acos(-0.6) / D2R, 90.0], [1], TIGHT),
+    ('polar Cc, beta = 90', 9, [14.5, 9.5, 7.0, 90.0, 90.0, 90.0], [1], TIGHT),
+    ('polar Cc, |c cos beta| = a', 9, [9.0, 7.0, 15.0, 90.0, math.acos(-0.6) / D2R, 90.0], [1], TIGHT),
 ]
 
 
@@ -200,3 +211,18 @@ def test_control_unglued_metric_fails_on_the_faces(name, sg, cell, free, bound):
     same = _plain(sg, {k: v[ia] for k, v in raw.items()}, {k: v[ib] for k, v in raw.items()})
     unglued = _plain(sg, {k: v[ia] for k, v in can.items()}, {k: v[ib] for k, v in can.items()})
     assert float((unglued / same).max()) > 10.0, name
+
+
+@pytest.mark.parametrize('sg', [1, 4, 5, 7, 9, 29, 33, 43, 76, 145, 169])
+def test_polar_images_and_alternatives_stay_at_the_gauge(sg):
+    """Every Gamma+ image and every alternative basis of a canonical form keeps its free coordinates at the gauge."""
+    cell = GENERIC.get(sg) or ([12.0, 12.0, 8.0, 90.0, 90.0, 120.0 if sg >= 143 else 90.0] if sg >= 75 else GENERIC[43])
+    met = GluedFDMetric(sg, RG, margin=20.0)
+    can = canonical_desc(_crystals(sg, _cell(cell), 6, torch.Generator().manual_seed(sg)))
+    tab = tables.group_table(sg)
+    free, gauge = tab.free, torch.where(tab.free, tab.trainer_box.to(F64) / 2, torch.zeros(3, dtype=F64))
+    assert bool(free.any())
+    alt = met.alternatives(can)
+    assert float((alt['t'] - gauge)[:, free].abs().max()) < 1e-12
+    y = torch.einsum('mij,pj->pmi', met.W, alt['t']) + met.w
+    assert float((y - gauge)[..., free].abs().max()) < 1e-12

@@ -167,6 +167,12 @@ class FDMetric:
         self.sg = sg
         self.W = tab.gamma_plus_W.to(F64)
         self.w = tab.gamma_plus_w.to(F64)
+        # canonical forms hold every free (polar) coordinate at the gauge, and an origin shift along a free axis changes
+        # nothing: each element's shift there is the one that returns the gauge to itself (a W that reverses the axis
+        # would otherwise move it)
+        from mxtaltools.crystal_fd.domains import free_gauge
+        free, gauge = free_gauge(sg)
+        self.w[:, free] = (gauge - self.W @ gauge)[:, free]
         self.m = len(self.W)
         self.n27 = torch.stack(torch.meshgrid(*[torch.arange(-1, 2)] * 3, indexing='ij'), -1).reshape(-1, 3).to(F64)
         self.rg = float(rg)
@@ -371,8 +377,9 @@ class GluedFDMetric(FDMetric):
 
     def alternatives(self, can, chunk=2048):
         """B's near-minimal descriptions: dict(cell, t, R, h, owner [K], ptr [n + 1]) with rows ptr[j]:ptr[j+1] the
-        alternatives of crystal j, its own description first."""
-        from mxtaltools.crystal_fd import ops
+        alternatives of crystal j, its own description first. Free (polar) coordinates are at the gauge, as in the
+        canonical forms: a basis change can carry them off it (C2's b flip; Pc's and Cc's origin shifts)."""
+        from mxtaltools.crystal_fd import domains, ops
         from mxtaltools.crystal_fd.description import CrystalDescription
         cell = can['cell'].to(F64)
         T = ops.cell_matrices(cell)
@@ -390,7 +397,7 @@ class GluedFDMetric(FDMetric):
         h = can['h'] if 'h' in can else torch.ones(len(cell), dtype=torch.long)
         base = CrystalDescription.from_parts(self.sg, cell[owner], can['t'].to(F64)[owner], can['R'].to(F64)[owner],
                                              h[owner])
-        alt = ops.change_basis(base, self.N[which], self.s[which])
+        alt = domains.gauge_free_axes(ops.change_basis(base, self.N[which], self.s[which]))
         counts = torch.bincount(owner, minlength=len(cell))
         ptr = torch.zeros(len(cell) + 1, dtype=torch.long)
         ptr[1:] = torch.cumsum(counts, 0)
