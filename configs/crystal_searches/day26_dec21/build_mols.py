@@ -21,7 +21,8 @@ Per candidate:
      (pool8x6_dec03: 1,039 of 72,464 failed the charge check).
 
     python build_mols.py OUT_DIR --blocks B --mols_per_block M [--chunk_size 25] [--workers 8]
-        [--pool8_dir DIR] [--params tuned_v2.json] [--limit N]
+        [--pool8_dir DIR] [--params tuned_v2.json]
+        [--candidates candidates.tsv.gz] [--limit N]
 
 writes OUT_DIR/day26_mols_chunk<k>.pt (list of MolData; chunk k = block k // (M / chunk_size)), OUT_DIR/molecules.tsv
 (key, smiles, split, n_heavy, block, chunk, order, source built|pool8: the split table the store build reads) and
@@ -48,8 +49,8 @@ PART = 1000  # candidates per saved part
 STALL_S = 600  # no result for this long: a worker died or the result pipe broke; stop rather than wait for the wall
 
 
-def candidates():
-    with gzip.open(HERE / 'candidates.tsv.gz', 'rt', newline='') as fh:
+def candidates(path):
+    with gzip.open(path, 'rt', newline='') as fh:
         return list(csv.DictReader(fh, delimiter='\t'))
 
 
@@ -184,6 +185,7 @@ def main(argv=None):
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--pool8_dir', default=None)
     ap.add_argument('--params', default=str(HERE / PARAMS))
+    ap.add_argument('--candidates', default=str(HERE / 'candidates.tsv.gz'))
     ap.add_argument('--limit', type=int, default=0)
     a = ap.parse_args(argv)
     import torch
@@ -192,7 +194,7 @@ def main(argv=None):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     need = a.blocks * a.mols_per_block
-    cand = candidates()
+    cand = candidates(a.candidates)
     if a.limit:
         cand = cand[:a.limit]
     elif (out / 'molecules.tsv').exists():

@@ -17,6 +17,10 @@ count make_battery.py allows); the rest of the order is reproducible from this f
 
     python select_mols.py [--pool_dir D:/crystal_datasets/paper_review_nov02/pool] [--pool8 PATH]
 
+A later wave takes the next stretch of the same order: --skip N leaves out its first N skeletons, --train_only keeps
+only split 'train' rows, --n_write and --out set how many rows are written and where. The defaults rewrite this
+folder's file.
+
 --pool8: pool8_nov09's pool8_mols.tsv (the molecules the pool8x6 store searched, key column): a candidate in it is
 marked in_pool8 = 1, and build_mols.py takes its stored molecule from the pool8 chunk files instead of building a new
 conformer, so a molecule has one geometry in both stores.
@@ -43,6 +47,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--pool_dir', default='D:/crystal_datasets/paper_review_nov02/pool')
     ap.add_argument('--pool8', default='D:/crystal_datasets/conditional/pool8_nov09/mols/pool8_mols.tsv')
+    ap.add_argument('--skip', type=int, default=0)
+    ap.add_argument('--n_write', type=int, default=N_WRITE)
+    ap.add_argument('--train_only', action='store_true')
+    ap.add_argument('--out', default=str(HERE / 'candidates.tsv.gz'))
     a = ap.parse_args(argv)
     pdir = Path(a.pool_dir)
     v0 = {r['ik14'] for r in read_gz(pdir / 'daylike_pool_v0.csv.gz')}
@@ -75,8 +83,12 @@ def main(argv=None):
     rng = random.Random(SEED)
     rng.shuffle(skels)
     rows = []
-    for i, s in enumerate(skels[:N_WRITE]):
-        key, smi, ik, nh, sp = rng.choice(sorted(by_skel[s]))
+    for i, s in enumerate(skels):
+        if len(rows) == a.n_write:
+            break
+        key, smi, ik, nh, sp = rng.choice(sorted(by_skel[s]))   # drawn for skipped skeletons too: one fixed order
+        if i < a.skip or (a.train_only and sp != 'train'):
+            continue
         rows.append((i, key, smi, ik, nh, sp, int(key in pool8)))
     # Day exclusion, asserted on what is written: no Day skeleton, and no Day stereo-free SMILES (RDKit canonical)
     from rdkit import Chem, RDLogger
@@ -87,7 +99,7 @@ def main(argv=None):
     assert not {r[3] for r in rows} & day_ik
     hits = [r[1] for r in rows if flat(r[2]) in day_key]
     assert not hits, f'{len(hits)} candidates share a stereo-free SMILES with a Day molecule: {hits[:5]}'
-    out = HERE / 'candidates.tsv.gz'
+    out = Path(a.out)
     with gzip.open(out, 'wt', newline='') as fh:
         w = csv.writer(fh, delimiter='\t', lineterminator='\n')
         w.writerow(COLUMNS)
@@ -97,8 +109,8 @@ def main(argv=None):
         n_split[r[5]] += 1
     print(f'v0 skeletons {len(v0):,} ({len(v0_day)} of them Day skeletons); v1 rows on v0 skeletons {seen:,}: '
           f'{dropped_rotor} with a rotor, {dropped_day} on a Day skeleton, {dropped_split} without a v2 split; '
-          f'eligible {sum(map(len, by_skel.values())):,} keys on {len(skels):,} skeletons. Wrote the first '
-          f'{len(rows):,} of the order to {out.name}: splits {dict(n_split)}, in pool8 {sum(r[6] for r in rows):,}; '
+          f'eligible {sum(map(len, by_skel.values())):,} keys on {len(skels):,} skeletons. Wrote '
+          f'{len(rows):,} rows (order {rows[0][0]:,} to {rows[-1][0]:,}) to {out}: splits {dict(n_split)}, in pool8 {sum(r[6] for r in rows):,}; '
           f'no Day skeleton or stereo-free SMILES among them')
 
 

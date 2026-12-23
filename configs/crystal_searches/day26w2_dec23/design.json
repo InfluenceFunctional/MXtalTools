@@ -1,0 +1,7 @@
+{
+ "_note": "Second wave (owner, 2026-12-23): wave 1's design again on 26,000 new training molecules, one group each, 1,000 per group, 100 starts.",
+ "blocks": 5,
+ "groups_per_mol": 1,
+ "mols_per_group": 1000,
+ "starts": 100
+}
