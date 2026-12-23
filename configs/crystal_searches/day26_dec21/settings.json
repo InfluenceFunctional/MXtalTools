@@ -63,7 +63,7 @@
  "chunk_size": 25,
  "envelope": 1.0,
  "seed": 20261221,
- "job_mem": "24G",
+ "job_mem": "64G",
  "s_per_start": {
   "2": 1.16,
   "14": 1.25,

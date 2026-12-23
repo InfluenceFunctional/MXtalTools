@@ -113,8 +113,8 @@ For comparison, the 8-heavy-atom pool8 molecules ran at 0.6-0.7 s per start on t
 **`design_dec22.json` comes to about 900 core-hours, about 180 per block** (`make_battery.py design_dec22.json
 --dry_run`). Treat it as ±50%, since the dev-box noise compounds the cluster factor. The longest task is about 1.3 h
 (group 43), and its jobs ask for 4 h. Slims are about 20 KB per start, about 50 GB; nets are about a tenth of that.
-Memory: one task peaked at 1.67 GB (group 43, the most energy calls per start), about 13 GB for a job of 8 tasks
-against the 24G asked.
+Memory: a full task holds about 5 GB (group 43, job 27663900, 2026-12-22), about 40 GB for a job of 8 tasks against
+the 64G asked. That job ran at 24G and lost 4 of its 8 tasks to the memory limit; the other 4 finished in 48 min each.
 
 ## Route to training (checked 2026-12-21)
 
@@ -139,8 +139,10 @@ The merge needs the gfn-diffusion root on `PYTHONPATH`; the cluster's store scri
     cd /scratch/mk8347/projects/gfn_cond/MXtalTools && git pull && bash configs/crystal_searches/day26_dec21/launch.sh
 
 1. `mols.sbatch`: the molecule build;
-2. the first 8 tasks of block 0 (the longest), as a test, once the build succeeds;
-3. blocks 0 to 4, once the test succeeds. Block 0 skips the 8 tested tasks.
+2. blocks 0 to 4, once the build has succeeded. A task already done is skipped and an interrupted one resumes.
+
+The 8-task test that used to come between them ran on 2026-12-22 (job 27663900): 4 tasks went through search, slim and
+net, and 4 ran out of memory at 24G (see Memory).
 
 If a step fails, Slurm cancels what waits on it. Running `launch.sh` again finishes only what is left.
 
