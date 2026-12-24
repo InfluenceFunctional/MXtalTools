@@ -1,0 +1,7 @@
+{
+ "_note": "Third wave (owner, 2026-12-24): uniform again and twice as big, 52,000 new training molecules, one group each, 2,000 per group, 10 starts instead of 100.",
+ "blocks": 5,
+ "groups_per_mol": 1,
+ "mols_per_group": 2000,
+ "starts": 10
+}

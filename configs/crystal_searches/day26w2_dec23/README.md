@@ -21,4 +21,4 @@ Launch (cluster login node):
 
 If a step fails, run the same line again once no `d26w2` job is queued: finished tasks are skipped.
 
-**Not built yet:** the store build (gfn-diffusion `configs/day26_store_dec22`) reads wave 1's folder only.
+The store build is gfn-diffusion `configs/day26_two_waves_dec23/launch.sh`.
