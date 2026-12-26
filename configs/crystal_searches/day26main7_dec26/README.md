@@ -1,6 +1,6 @@
 # day26main7_dec26
 
-**Proposal, not agreed (2026-12-26); submitting it is the owner's go.** The molecules of day26 waves 1-3, searched again
+**Not submitted; replaced as the proposal by `day26new7_dec26` (new molecules) on 2026-12-26.** The molecules of day26 waves 1-3, searched again
 in the 7 space groups that hold 78% of the Day benchmark's low-energy structures: 2, 4, 14, 15, 19, 33, 61. Exp-6,
 Z' = 1, CPU only, 10 random starts per molecule and group.
 

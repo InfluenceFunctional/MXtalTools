@@ -1,0 +1,7 @@
+{
+ "_note": "New molecules in the 7 main benchmark groups: 140,000, one group each, 20,000 per group, 10 starts.",
+ "blocks": 5,
+ "groups_per_mol": 1,
+ "mols_per_group": 20000,
+ "starts": 10
+}
