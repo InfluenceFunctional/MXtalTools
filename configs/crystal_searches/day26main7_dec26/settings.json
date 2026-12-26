@@ -1,0 +1,20 @@
+{
+ "groups": [
+  2,
+  4,
+  14,
+  15,
+  19,
+  33,
+  61
+ ],
+ "waves": [
+  "day26_dec21",
+  "day26w2_dec23",
+  "day26w3_dec24"
+ ],
+ "passes": 2,
+ "starts": 10,
+ "seed": 20261226,
+ "envelope": 1.0
+}
