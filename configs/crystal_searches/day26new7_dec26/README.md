@@ -15,7 +15,7 @@ Exp-6, Z' = 1, CPU only. Written after the owner asked why any molecule should b
   `/scratch/mk8347/data/crystal_datasets/conditional/day26new7_dec26/`.
 - **Unattended (`launch.sh`):** molecule build (10 h limit), a second try that finishes a broken build, then 5 search
   arrays (175 jobs, 2 h limit each), each with one second try that skips finished tasks. Nothing resubmits itself.
-  If both builds fail, the searches are cancelled. Safe to launch again once no `d26n7` job is queued.
+  The searches start once both builds have ended; without a finished build they stop at once. Safe to launch again once no `d26n7` job is queued.
 - **Kept:** `<run>_slim.pt` holds every recorded relaxation step with its energy and gradient.
 
 Launch (cluster login node):
