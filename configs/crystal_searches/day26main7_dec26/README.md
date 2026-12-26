@@ -25,5 +25,11 @@ Launch (cluster login node), pass 1 or both:
     cd /scratch/mk8347/projects/gfn_cond/MXtalTools && git pull && bash configs/crystal_searches/day26main7_dec26/launch.sh 1
     cd /scratch/mk8347/projects/gfn_cond/MXtalTools && git pull && bash configs/crystal_searches/day26main7_dec26/launch.sh 1 2
 
+**Open, the owner's:** energies use exp-6 with a 10 A cutoff and its 1 A switch, as waves 1-3. Whether 13 A changes the
+ranking on Day molecules has not been measured (on hold since 2026-12-22).
+
+**Saddles:** the search takes no Hessian (`minima.check: false`), so none is searched for or labelled. Relaxation steps
+that pass near one are kept by the net like any other step, inside its 10 kT band.
+
 **Not built:** the store. `day26_two_waves_dec23/combine.py` (gfn-diffusion) refuses parts that share molecules, which
 these do.
